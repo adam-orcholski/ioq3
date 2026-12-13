@@ -90,11 +90,42 @@ def run_import(gltf, dest):
 
 
 def replace_level(level, level_path):
+    # new_level trusts the asset registry. A saved umap can be missing from
+    # that registry, or still listed after the file is gone. Rescan first.
+    folder = level_path.rsplit("/", 1)[0]
+    unreal.AssetRegistryHelpers.get_asset_registry().scan_paths_synchronous([folder], True)
     if unreal.EditorAssetLibrary.does_asset_exist(level_path):
         if not unreal.EditorAssetLibrary.delete_asset(level_path):
             fail("could not replace " + level_path)
     if not level.new_level(level_path):
         fail("could not create " + level_path)
+
+
+def read_bsp_crc(gltf):
+    side = os.path.splitext(gltf)[0] + ".txt"
+    if not os.path.isfile(side):
+        fail("manifest is missing")
+    with open(side, "r", encoding="utf-8", errors="replace") as handle:
+        for raw_line in handle:
+            line = raw_line.strip()
+            if len(line) == 12 and line.startswith("crc ") and all(c in "0123456789abcdef" for c in line[4:]):
+                return line[4:]
+    fail("manifest has no bsp crc")
+
+
+def stamp_level_crc(level_path, crc):
+    # The picture loads this level only when the stored checksum matches the BSP.
+    level_asset = unreal.EditorAssetLibrary.load_asset(level_path)
+    if level_asset is None:
+        fail("could not load " + level_path)
+    tag = "ioq3.bsp_crc"
+    unreal.EditorAssetLibrary.set_metadata_tag(level_asset, tag, crc)
+    if not unreal.EditorAssetLibrary.save_loaded_asset(level_asset):
+        fail("could not save checksum on " + level_path)
+    got = str(unreal.EditorAssetLibrary.get_metadata_tag(level_asset, tag)).lower()
+    if got != crc:
+        fail("checksum tag is " + got)
+    return tag
 
 
 def write_report(gltf, stem, report):
@@ -297,6 +328,10 @@ def main():
 
     if not level.save_current_level():
         fail("could not save " + level_path)
+
+    crc = read_bsp_crc(gltf)
+    stamp_level_crc(level_path, crc)
+    report.append("bsp crc " + crc)
 
     write_report(gltf, stem, report)
 
