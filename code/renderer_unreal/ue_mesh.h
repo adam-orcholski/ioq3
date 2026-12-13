@@ -29,10 +29,36 @@ typedef struct ueMd3Pose_s {
 	float		maxs[3];
 } ueMd3Pose_t;
 
+typedef struct ueSection_s {
+	char	shader[64];
+	int	firstIndex;
+	int	numIndices;
+} ueSection_t;
+
 /* err receives a short reason on failure. */
 int UE_LoadBspMeshes( const unsigned char *data, int size, ueMesh_t *world, ueMesh_t *door, char *doorName, int doorNameLen, char **entityString, char *err, int errLen );
 
+/* modelIndex is the BSP inline model. sections may be NULL. */
+int UE_CountBspModels( const unsigned char *data, int size, int *numModels, char *err, int errLen );
+int UE_LoadBspModel( const unsigned char *data, int size, int modelIndex, ueMesh_t *mesh, ueSection_t *sections, int maxSections, int *numSections, char *err, int errLen );
+
+/* NUL-terminated copy of the entity lump. Caller frees *text. */
+int UE_CopyBspEntities( const unsigned char *data, int size, char **text, char *err, int errLen );
+
 int UE_LoadMd3( const unsigned char *data, int size, const char *name, ueMesh_t *mesh, ueMd3Pose_t *pose, char *err, int errLen );
+
+typedef struct ueMd3Surf_s {
+	char	name[64];
+	char	shader[64];
+	int	firstVert;
+	int	numVerts;
+	int	firstIndex;
+	int	numIndices;
+} ueMd3Surf_t;
+
+/* Frame 0 is the mesh. xyz and normals are Quake units, frame-major.
+   frameNames is numFrames entries of 16 bytes. Caller frees the three buffers. */
+int UE_LoadMd3Morph( const unsigned char *data, int size, const char *name, ueMesh_t *mesh, ueMd3Pose_t *pose, float **xyz, float **normals, char **frameNames, ueMd3Surf_t *surfs, int maxSurfs, int *numSurfs, char *err, int errLen );
 
 void UE_FreePose( ueMd3Pose_t *pose );
 

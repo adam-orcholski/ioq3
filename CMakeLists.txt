@@ -103,6 +103,7 @@ include(renderer_gl2)
 include(renderer_unreal)
 include(client)
 include(ue_spike)
+include(ue_porter)
 include(basegame)
 include(missionpack)
 

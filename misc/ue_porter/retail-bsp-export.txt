@@ -1,0 +1,42 @@
+BSP glTF batch of pak0.pk3
+q3map2 was not run. A .map is recorded and not converted.
+Each BSP row is one glTF export. Geometry stays in the output directory.
+Nodraw and flares are skipped. Patches use the spike tessellation.
+
+BSP export
+maps/q3ctf1.bsp  ok  crc e474bd68  world 33225 verts 28873 tris  fog 1  misc 0 ok 2 missing
+maps/q3ctf2.bsp  ok  crc 256c9c63  world 70324 verts 57388 tris  fog 0  misc 0 ok 3 missing
+maps/q3ctf3.bsp  ok  crc 99cd0db4  world 73731 verts 68620 tris  fog 3  misc 0 ok 2 missing
+maps/q3ctf4.bsp  ok  crc 371bcece  world 10990 verts 7498 tris  fog 0  misc 0 ok 2 missing
+maps/q3dm0.bsp  ok  crc 19ee02d4  world 27913 verts 19587 tris  fog 0  misc 2 ok 4 missing
+maps/q3dm1.bsp  ok  crc ee62f4f9  world 18736 verts 16619 tris  fog 0  misc 0 ok 7 missing
+maps/q3dm10.bsp  ok  crc e0b14a45  world 27624 verts 21430 tris  fog 0  misc 0 ok 3 missing
+maps/q3dm11.bsp  ok  crc 1b044151  world 58434 verts 39141 tris  fog 1  misc 1 ok 8 missing
+maps/q3dm12.bsp  ok  crc 0371f737  world 55803 verts 39262 tris  fog 2  misc 0 ok 4 missing
+maps/q3dm13.bsp  ok  crc 5f365f45  world 23506 verts 17583 tris  fog 0  misc 0 ok 7 missing
+maps/q3dm14.bsp  ok  crc 9539e05a  world 43173 verts 36123 tris  fog 3  misc 0 ok 7 missing
+maps/q3dm15.bsp  ok  crc 5a544a66  world 45397 verts 35634 tris  fog 4  misc 0 ok 11 missing
+maps/q3dm16.bsp  ok  crc a03885ea  world 16030 verts 13872 tris  fog 0  misc 0 ok 3 missing
+maps/q3dm17.bsp  ok  crc 618e0a2d  world 9682 verts 7316 tris  fog 0  misc 0 ok 4 missing
+maps/q3dm18.bsp  ok  crc 70ce1816  world 24153 verts 19001 tris  fog 0  misc 0 ok 2 missing
+maps/q3dm19.bsp  ok  crc 626fc4b5  world 4276 verts 2412 tris  fog 1  misc 1 ok 2 missing
+maps/q3dm2.bsp  ok  crc 5dcae1f4  world 27826 verts 26521 tris  fog 0  misc 0 ok 10 missing
+maps/q3dm3.bsp  ok  crc 75c13c4d  world 12931 verts 11276 tris  fog 0  misc 0 ok 3 missing
+maps/q3dm4.bsp  ok  crc 5b588973  world 27110 verts 27846 tris  fog 1  misc 0 ok 5 missing
+maps/q3dm5.bsp  ok  crc e4d8b1ca  world 24198 verts 20147 tris  fog 1  misc 0 ok 4 missing
+maps/q3dm6.bsp  ok  crc 9fef9a4b  world 35007 verts 30691 tris  fog 0  misc 0 ok 5 missing
+maps/q3dm7.bsp  ok  crc 35ba2221  world 42635 verts 35356 tris  fog 2  misc 0 ok 12 missing
+maps/q3dm8.bsp  ok  crc 87868d5c  world 35072 verts 30657 tris  fog 2  misc 0 ok 8 missing
+maps/q3dm9.bsp  ok  crc 28943a05  world 47497 verts 41233 tris  fog 6  misc 0 ok 8 missing
+maps/q3tourney1.bsp  ok  crc be62d595  world 26178 verts 26499 tris  fog 0  misc 0 ok 7 missing
+maps/q3tourney2.bsp  ok  crc ff9d5bf1  world 23225 verts 19652 tris  fog 7  misc 0 ok 4 missing
+maps/q3tourney3.bsp  ok  crc c9ecf458  world 15128 verts 13373 tris  fog 3  misc 0 ok 6 missing
+maps/q3tourney4.bsp  ok  crc 6e894481  world 15073 verts 9927 tris  fog 0  misc 0 ok 7 missing
+maps/q3tourney5.bsp  ok  crc 77b7ad29  world 8403 verts 6577 tris  fog 1  misc 0 ok 3 missing
+maps/q3tourney6.bsp  ok  crc bf96ab79  world 10620 verts 6539 tris  fog 0  misc 3 ok 5 missing
+maps/test_bigbox.bsp  ok  crc 7490a709  world 24 verts 12 tris  fog 0  misc 0 ok 0 missing
+
+maps with a .map: 0
+.map batch: q3map2 was not run, converted 0, failures 0
+bsp exports ok: 31
+bsp failures: 0

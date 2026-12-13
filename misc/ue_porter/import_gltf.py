@@ -1,0 +1,305 @@
+# Import one ue_porter glTF into a new level.
+# Opaque meshes are named modelN and get Nanite. modelN_blend stays a
+# normal mesh. An MD3 with morph targets imports as a skeletal mesh and
+# stays non-Nanite. Actor scale stays 1. The live picture's startup map
+# is left alone. The glTF path comes from IOQ3_PORTER_GLTF.
+
+import json
+import os
+import re
+import struct
+import sys
+
+import unreal
+
+
+def fail(text):
+    unreal.log_error("ioq3 porter: " + text)
+    print("IMPORT FAIL " + text)
+    raise SystemExit(1)
+
+
+def mesh_tris(doc, mesh):
+    total = 0
+    for prim in mesh.get("primitives", []):
+        acc = doc["accessors"][prim["indices"]]
+        total += int(acc["count"]) // 3
+    return total
+
+
+def accessor_bytes(doc, blob, index, fmt):
+    acc = doc["accessors"][index]
+    view = doc["bufferViews"][acc["bufferView"]]
+    offset = int(view.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+    count = int(acc["count"])
+    return struct.unpack_from("<" + (fmt * count), blob, offset)
+
+
+def solid_tris(doc, blob, mesh):
+    # The static mesh builder drops triangles with no area. Count the rest.
+    kept = 0
+    for prim in mesh.get("primitives", []):
+        pos = accessor_bytes(doc, blob, prim["attributes"]["POSITION"], "fff")
+        idx = accessor_bytes(doc, blob, prim["indices"], "I")
+        for tri in range(0, len(idx), 3):
+            a, b, c = idx[tri], idx[tri + 1], idx[tri + 2]
+            if a == b or b == c or a == c:
+                continue
+            ax, ay, az = pos[a * 3:a * 3 + 3]
+            bx, by, bz = pos[b * 3:b * 3 + 3]
+            cx, cy, cz = pos[c * 3:c * 3 + 3]
+            ux, uy, uz = bx - ax, by - ay, bz - az
+            vx, vy, vz = cx - ax, cy - ay, cz - az
+            cross = (uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx)
+            if cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2] < 1e-20:
+                continue
+            kept += 1
+    return kept
+
+
+def morph_target_count(doc):
+    count = None
+    for mesh in doc.get("meshes", []):
+        for prim in mesh.get("primitives", []):
+            n = len(prim.get("targets", []))
+            if count is None:
+                count = n
+            elif n != count:
+                fail("primitives disagree on morph target count")
+    return 0 if count is None else count
+
+
+def position_count(doc, mesh):
+    total = 0
+    for prim in mesh.get("primitives", []):
+        acc = doc["accessors"][prim["attributes"]["POSITION"]]
+        total += int(acc["count"])
+    return total
+
+
+def run_import(gltf, dest):
+    disable_import_nanite()
+    task = unreal.AssetImportTask()
+    task.filename = gltf
+    task.destination_path = dest
+    task.automated = True
+    task.replace_existing = True
+    task.replace_existing_settings = True
+    task.save = True
+    unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+
+
+def replace_level(level, level_path):
+    if unreal.EditorAssetLibrary.does_asset_exist(level_path):
+        if not unreal.EditorAssetLibrary.delete_asset(level_path):
+            fail("could not replace " + level_path)
+    if not level.new_level(level_path):
+        fail("could not create " + level_path)
+
+
+def write_report(gltf, stem, report):
+    lines = ["IMPORT " + stem] + ["IMPORT " + line for line in report]
+    text = "\n".join(lines) + "\n"
+    print(text)
+    unreal.log(text)
+    out_path = os.path.splitext(gltf)[0] + ".import.txt"
+    with open(out_path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+
+
+def import_morph(gltf, stem, dest, level_path, doc, blob, ntargets):
+    # UE 5.9 puts glTF morph targets on a skeletal mesh. Weights in the
+    # file are 0, so the imported base pose is frame 0. Nanite stays off.
+    expected = 0
+    verts = 0
+    for mesh in doc.get("meshes", []):
+        weights = mesh.get("weights", [])
+        if len(weights) != ntargets:
+            fail(mesh.get("name", "mesh") + " weight count " + str(len(weights)))
+        for weight in weights:
+            if abs(float(weight)) > 1e-8:
+                fail("morph weight is not 0")
+        expected += solid_tris(doc, blob, mesh)
+        verts += position_count(doc, mesh)
+
+    run_import(gltf, dest)
+    skels = []
+    statics = []
+    for path in unreal.EditorAssetLibrary.list_assets(dest, recursive=True, include_folder=False):
+        asset = unreal.EditorAssetLibrary.load_asset(path)
+        if isinstance(asset, unreal.SkeletalMesh):
+            skels.append(asset)
+        elif isinstance(asset, unreal.StaticMesh):
+            statics.append(asset.get_name())
+    if not skels:
+        if statics:
+            fail("morph glTF imported as a static mesh and dropped the targets: " + ", ".join(statics))
+        fail("import produced no skeletal mesh")
+    if len(skels) != 1:
+        fail("import produced " + str(len(skels)) + " skeletal meshes")
+    mesh = skels[0]
+    editor = unreal.get_editor_subsystem(unreal.SkeletalMeshEditorSubsystem)
+    if editor is None:
+        fail("SkeletalMeshEditorSubsystem is missing")
+    morphs = editor.list_morph_targets(mesh)
+    if len(morphs) != ntargets:
+        fail(mesh.get_name() + " morphs " + str(len(morphs)) + " gltf " + str(ntargets))
+    # UE 5.9 Python renames ListLODs to list_lo_ds.
+    lods = editor.list_lo_ds(mesh)
+    if not lods:
+        fail(mesh.get_name() + " has no LOD")
+    tris = int(lods[0].get_editor_property("num_triangles"))
+    lod_verts = int(lods[0].get_editor_property("num_vertices"))
+    if tris != expected:
+        fail(mesh.get_name() + " tris " + str(tris) + " solid " + str(expected))
+    if not unreal.EditorAssetLibrary.save_loaded_asset(mesh):
+        fail("could not save " + mesh.get_name())
+
+    level = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
+    actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    replace_level(level, level_path)
+    actor = actors.spawn_actor_from_object(mesh, unreal.Vector(0.0, 0.0, 0.0))
+    if actor is None:
+        fail("could not spawn " + mesh.get_name())
+    actor.set_actor_label(mesh.get_name())
+    comps = actor.get_components_by_class(unreal.SkeletalMeshComponent)
+    if not comps:
+        fail("spawned actor has no skeletal mesh component")
+    comps[0].set_mobility(unreal.ComponentMobility.MOVABLE)
+    scale = actor.get_actor_scale3d()
+    if abs(scale.x - 1.0) > 0.001 or abs(scale.y - 1.0) > 0.001 or abs(scale.z - 1.0) > 0.001:
+        fail(mesh.get_name() + " scale is not 1")
+    got = comps[0].get_editor_property("mobility")
+    if got != unreal.ComponentMobility.MOVABLE:
+        fail(mesh.get_name() + " mobility is " + str(got))
+    if not level.save_current_level():
+        fail("could not save " + level_path)
+    write_report(gltf, stem, [
+        "mesh {0} class skeletal verts {1} tris {2} morphs {3} nanite 0".format(
+            mesh.get_name(), lod_verts, tris, len(morphs)),
+        "base pose is frame 0",
+        "actor {0} mobility movable scale 1".format(mesh.get_name()),
+        "gltf verts {0}".format(verts),
+    ])
+
+
+def disable_import_nanite():
+    # UE 5.9 turns Nanite on for every imported mesh and then stores a reduced
+    # fallback as LOD 0. Blend meshes must stay full-resolution, so the glTF
+    # stack imports with Nanite off. Opaque meshes enable it after the count.
+    asset = unreal.load_asset("/Interchange/Pipelines/DefaultGLTFAssetsPipeline")
+    if asset is None:
+        fail("DefaultGLTFAssetsPipeline is missing")
+    pipeline = asset
+    if hasattr(asset, "generated_class") and asset.generated_class:
+        pipeline = unreal.get_default_object(asset.generated_class)
+    mesh_pipe = pipeline.get_editor_property("mesh_pipeline")
+    if mesh_pipe is None:
+        fail("glTF mesh pipeline is missing")
+    mesh_pipe.set_editor_property("build_nanite", False)
+    print("IMPORT nanite off during glTF import")
+
+
+def main():
+    gltf = os.environ.get("IOQ3_PORTER_GLTF", "")
+    if not gltf or not os.path.isfile(gltf):
+        fail("IOQ3_PORTER_GLTF is missing")
+    stem = os.path.splitext(os.path.basename(gltf))[0]
+    dest = "/Game/Porter/" + stem
+    level_path = "/Game/Porter/" + stem + "_picture"
+
+    with open(gltf, "r", encoding="utf-8") as handle:
+        doc = json.load(handle)
+    bin_path = os.path.splitext(gltf)[0] + ".bin"
+    with open(bin_path, "rb") as handle:
+        blob = handle.read()
+    ntargets = morph_target_count(doc)
+    if ntargets > 0:
+        import_morph(gltf, stem, dest, level_path, doc, blob, ntargets)
+        return
+
+    expected = {}
+    raw = {}
+    for mesh in doc.get("meshes", []):
+        raw[mesh["name"]] = mesh_tris(doc, mesh)
+        expected[mesh["name"]] = solid_tris(doc, blob, mesh)
+    if "model0" not in expected and "model0_blend" not in expected:
+        fail("glTF has no model0 mesh")
+
+    run_import(gltf, dest)
+
+    paths = unreal.EditorAssetLibrary.list_assets(dest, recursive=True, include_folder=False)
+    found = {}
+    for path in paths:
+        asset = unreal.EditorAssetLibrary.load_asset(path)
+        if not isinstance(asset, unreal.StaticMesh):
+            continue
+        found[asset.get_name()] = asset
+    missing = [name for name in expected if name not in found]
+    if missing:
+        fail("import missed " + ", ".join(missing) + " saw " + ", ".join(sorted(found)))
+
+    editor = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
+    if editor is None:
+        fail("StaticMeshEditorSubsystem is missing")
+    report = []
+    for name in sorted(expected):
+        mesh = found[name]
+        blend = name.endswith("_blend")
+        # Count the imported LOD before this script enables Nanite.
+        tris = int(mesh.get_num_triangles(0))
+        pre = editor.get_nanite_settings(mesh)
+        print("IMPORT pre {0} tris {1} nanite {2} nanite_tris {3}".format(
+            name, tris, 1 if pre.get_editor_property("enabled") else 0,
+            int(mesh.get_num_nanite_triangles())))
+        if tris != expected[name]:
+            fail(name + " tris " + str(tris) + " solid " + str(expected[name]) + " gltf " + str(raw[name]))
+        settings = editor.get_nanite_settings(mesh)
+        settings.set_editor_property("enabled", not blend)
+        editor.set_nanite_settings(mesh, settings, True)
+        settings = editor.get_nanite_settings(mesh)
+        enabled = bool(settings.get_editor_property("enabled"))
+        nanite_tris = int(mesh.get_num_nanite_triangles())
+        if enabled == blend:
+            fail(name + " nanite is " + str(enabled))
+        if blend and nanite_tris != 0:
+            fail(name + " has nanite triangles " + str(nanite_tris))
+        if not blend and nanite_tris <= 0:
+            fail(name + " nanite build has no triangles")
+        if not unreal.EditorAssetLibrary.save_loaded_asset(mesh):
+            fail("could not save " + name)
+        report.append("mesh {0} tris {1} nanite {2} nanite_tris {3}".format(
+            name, tris, 1 if enabled else 0, nanite_tris))
+
+    level = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
+    actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
+    replace_level(level, level_path)
+    name_re = re.compile(r"^model(\d+)(_blend)?$")
+    for name in sorted(expected):
+        match = name_re.match(name)
+        if not match:
+            fail("unexpected mesh name " + name)
+        model_index = int(match.group(1))
+        actor = actors.spawn_actor_from_object(found[name], unreal.Vector(0.0, 0.0, 0.0))
+        if actor is None:
+            fail("could not spawn " + name)
+        actor.set_actor_label(name)
+        component = actor.static_mesh_component
+        mobility = unreal.ComponentMobility.STATIC if model_index == 0 else unreal.ComponentMobility.MOVABLE
+        component.set_mobility(mobility)
+        scale = actor.get_actor_scale3d()
+        if abs(scale.x - 1.0) > 0.001 or abs(scale.y - 1.0) > 0.001 or abs(scale.z - 1.0) > 0.001:
+            fail(name + " scale is not 1")
+        got = component.get_editor_property("mobility")
+        if got != mobility:
+            fail(name + " mobility is " + str(got))
+        report.append("actor {0} mobility {1} scale 1".format(name, "static" if model_index == 0 else "movable"))
+
+    if not level.save_current_level():
+        fail("could not save " + level_path)
+
+    write_report(gltf, stem, report)
+
+
+if __name__ == "__main__":
+    main()

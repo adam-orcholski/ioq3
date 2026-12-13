@@ -214,18 +214,22 @@ static void UE_FindDoorName( char *ents, char *doorName, int doorNameLen ) {
 			continue;
 		}
 		{
-			char *val = COM_Parse( &p );
-			if ( !Q_stricmp( tok, "classname" ) && !Q_stricmp( val, "func_door" ) ) {
+			/* COM_Parse returns one static buffer. Copy the key before the value. */
+			char key[64];
+			char *val;
+			Q_strncpyz( key, tok, sizeof( key ) );
+			val = COM_Parse( &p );
+			if ( !Q_stricmp( key, "classname" ) && !Q_stricmp( val, "func_door" ) ) {
 				inDoor = 1;
 			}
-			if ( !Q_stricmp( tok, "model" ) ) {
+			if ( !Q_stricmp( key, "model" ) ) {
 				Q_strncpyz( model, val, sizeof( model ) );
 			}
 		}
 	}
 }
 
-static int UE_FillModel( ueMesh_t *mesh, const dmodel_t *models, int numModels, const dsurface_t *surfs, int numSurfs, const drawVert_t *verts, int numVerts, const int *indexes, int numIndexes, const dshader_t *shaders, int numShaders, int modelIndex ) {
+static int UE_FillModel( ueMesh_t *mesh, const dmodel_t *models, int numModels, const dsurface_t *surfs, int numSurfs, const drawVert_t *verts, int numVerts, const int *indexes, int numIndexes, const dshader_t *shaders, int numShaders, int modelIndex, ueSection_t *sections, int maxSections, int *numSections ) {
 	const dmodel_t *model;
 	int s;
 	int first, count;
@@ -258,6 +262,8 @@ static int UE_FillModel( ueMesh_t *mesh, const dmodel_t *models, int numModels, 
 		nvert = LittleLong( ds->numVerts );
 		index0 = LittleLong( ds->firstIndex );
 		nindex = LittleLong( ds->numIndexes );
+		{
+			int indexBefore = mesh->numIndices;
 		if ( type == MST_FLARE ) {
 			continue;
 		}
@@ -281,6 +287,22 @@ static int UE_FillModel( ueMesh_t *mesh, const dmodel_t *models, int numModels, 
 				return 0;
 			}
 		}
+		if ( sections && numSections && mesh->numIndices > indexBefore ) {
+			ueSection_t *sec;
+			if ( *numSections >= maxSections ) {
+				return 0;
+			}
+			sec = &sections[*numSections];
+			sec->shader[0] = '\0';
+			if ( shaderNum >= 0 && shaderNum < numShaders ) {
+				/* shader names are a fixed 64-byte field */
+				Q_strncpyz( sec->shader, shaders[shaderNum].shader, sizeof( sec->shader ) );
+			}
+			sec->firstIndex = indexBefore;
+			sec->numIndices = mesh->numIndices - indexBefore;
+			(*numSections)++;
+		}
+		}
 	}
 	if ( mesh->numVerts == 0 ) {
 		mesh->mins[0] = mesh->mins[1] = mesh->mins[2] = 0;
@@ -289,15 +311,59 @@ static int UE_FillModel( ueMesh_t *mesh, const dmodel_t *models, int numModels, 
 	return 1;
 }
 
-int UE_LoadBspMeshes( const unsigned char *data, int size, ueMesh_t *world, ueMesh_t *door, char *doorName, int doorNameLen, char **entityString, char *err, int errLen ) {
+typedef struct ueBspDraw_s {
+	const dmodel_t		*models;
+	const dsurface_t	*surfs;
+	const drawVert_t	*verts;
+	const int		*indexes;
+	const dshader_t		*shaders;
+	int			numModels;
+	int			numSurfs;
+	int			numVerts;
+	int			numIndexes;
+	int			numShaders;
+} ueBspDraw_t;
+
+static int UE_OpenDraw( const unsigned char *data, int size, ueBspDraw_t *draw, const char **ents, int *entLen, char *err, int errLen ) {
 	dheader_t header;
-	const dmodel_t *models;
-	const dsurface_t *surfs;
-	const drawVert_t *verts;
-	const int *indexes;
-	const dshader_t *shaders;
+
+	memset( draw, 0, sizeof( *draw ) );
+	if ( ents ) {
+		*ents = NULL;
+	}
+	if ( entLen ) {
+		*entLen = 0;
+	}
+	if ( size < (int)sizeof( header ) ) {
+		UE_SetErr( err, errLen, "BSP is too small" );
+		return 0;
+	}
+	memcpy( &header, data, sizeof( header ) );
+	if ( LittleLong( header.ident ) != BSP_IDENT || LittleLong( header.version ) != BSP_VERSION ) {
+		UE_SetErr( err, errLen, "BSP ident or version is not Quake III" );
+		return 0;
+	}
+	draw->models = (const dmodel_t *)UE_Lump( data, size, header.lumps[LUMP_MODELS], (int)sizeof( dmodel_t ), &draw->numModels, err, errLen );
+	draw->surfs = (const dsurface_t *)UE_Lump( data, size, header.lumps[LUMP_SURFACES], (int)sizeof( dsurface_t ), &draw->numSurfs, err, errLen );
+	draw->verts = (const drawVert_t *)UE_Lump( data, size, header.lumps[LUMP_DRAWVERTS], (int)sizeof( drawVert_t ), &draw->numVerts, err, errLen );
+	draw->indexes = (const int *)UE_Lump( data, size, header.lumps[LUMP_DRAWINDEXES], (int)sizeof( int ), &draw->numIndexes, err, errLen );
+	draw->shaders = (const dshader_t *)UE_Lump( data, size, header.lumps[LUMP_SHADERS], (int)sizeof( dshader_t ), &draw->numShaders, err, errLen );
+	if ( ents ) {
+		*ents = (const char *)UE_Lump( data, size, header.lumps[LUMP_ENTITIES], 0, entLen, err, errLen );
+		if ( !*ents ) {
+			return 0;
+		}
+	}
+	if ( !draw->models || !draw->surfs || !draw->verts || !draw->indexes || !draw->shaders ) {
+		return 0;
+	}
+	return 1;
+}
+
+int UE_LoadBspMeshes( const unsigned char *data, int size, ueMesh_t *world, ueMesh_t *door, char *doorName, int doorNameLen, char **entityString, char *err, int errLen ) {
+	ueBspDraw_t draw;
 	const char *ents;
-	int numModels, numSurfs, numVerts, numIndexes, numShaders, entLen;
+	int entLen = 0;
 	int doorIndex = 1;
 	char localDoor[UE_NAME_MAX];
 
@@ -309,25 +375,10 @@ int UE_LoadBspMeshes( const unsigned char *data, int size, ueMesh_t *world, ueMe
 	if ( entityString ) {
 		*entityString = NULL;
 	}
-	if ( size < (int)sizeof( header ) ) {
-		UE_SetErr( err, errLen, "BSP is too small" );
+	if ( !UE_OpenDraw( data, size, &draw, &ents, &entLen, err, errLen ) ) {
 		return 0;
 	}
-	memcpy( &header, data, sizeof( header ) );
-	if ( LittleLong( header.ident ) != BSP_IDENT || LittleLong( header.version ) != BSP_VERSION ) {
-		UE_SetErr( err, errLen, "BSP ident or version is not Quake III" );
-		return 0;
-	}
-	models = (const dmodel_t *)UE_Lump( data, size, header.lumps[LUMP_MODELS], (int)sizeof( dmodel_t ), &numModels, err, errLen );
-	surfs = (const dsurface_t *)UE_Lump( data, size, header.lumps[LUMP_SURFACES], (int)sizeof( dsurface_t ), &numSurfs, err, errLen );
-	verts = (const drawVert_t *)UE_Lump( data, size, header.lumps[LUMP_DRAWVERTS], (int)sizeof( drawVert_t ), &numVerts, err, errLen );
-	indexes = (const int *)UE_Lump( data, size, header.lumps[LUMP_DRAWINDEXES], (int)sizeof( int ), &numIndexes, err, errLen );
-	shaders = (const dshader_t *)UE_Lump( data, size, header.lumps[LUMP_SHADERS], (int)sizeof( dshader_t ), &numShaders, err, errLen );
-	ents = (const char *)UE_Lump( data, size, header.lumps[LUMP_ENTITIES], 0, &entLen, err, errLen );
-	if ( !models || !surfs || !verts || !indexes || !shaders || !ents ) {
-		return 0;
-	}
-	if ( !UE_FillModel( world, models, numModels, surfs, numSurfs, verts, numVerts, indexes, numIndexes, shaders, numShaders, 0 ) ) {
+	if ( !UE_FillModel( world, draw.models, draw.numModels, draw.surfs, draw.numSurfs, draw.verts, draw.numVerts, draw.indexes, draw.numIndexes, draw.shaders, draw.numShaders, 0, NULL, 0, NULL ) ) {
 		UE_SetErr( err, errLen, "out of memory reading the world" );
 		return 0;
 	}
@@ -351,9 +402,9 @@ int UE_LoadBspMeshes( const unsigned char *data, int size, ueMesh_t *world, ueMe
 	if ( localDoor[0] == '*' ) {
 		doorIndex = atoi( localDoor + 1 );
 	}
-	if ( doorIndex > 0 && doorIndex < numModels ) {
+	if ( doorIndex > 0 && doorIndex < draw.numModels ) {
 		Com_sprintf( door->name, sizeof( door->name ), "*%d", doorIndex );
-		if ( !UE_FillModel( door, models, numModels, surfs, numSurfs, verts, numVerts, indexes, numIndexes, shaders, numShaders, doorIndex ) ) {
+		if ( !UE_FillModel( door, draw.models, draw.numModels, draw.surfs, draw.numSurfs, draw.verts, draw.numVerts, draw.indexes, draw.numIndexes, draw.shaders, draw.numShaders, doorIndex, NULL, 0, NULL ) ) {
 			UE_SetErr( err, errLen, "out of memory reading the door" );
 			return 0;
 		}
@@ -361,11 +412,11 @@ int UE_LoadBspMeshes( const unsigned char *data, int size, ueMesh_t *world, ueMe
 	/* Retail q3dm1 has no inline models. Any other drawn *N still proves motion. */
 	if ( door->numVerts == 0 ) {
 		int i;
-		for ( i = 1; i < numModels; i++ ) {
+		for ( i = 1; i < draw.numModels; i++ ) {
 			UE_FreeMesh( door );
 			UE_ClearMesh( door, "*1" );
 			Com_sprintf( door->name, sizeof( door->name ), "*%d", i );
-			if ( !UE_FillModel( door, models, numModels, surfs, numSurfs, verts, numVerts, indexes, numIndexes, shaders, numShaders, i ) ) {
+			if ( !UE_FillModel( door, draw.models, draw.numModels, draw.surfs, draw.numSurfs, draw.verts, draw.numVerts, draw.indexes, draw.numIndexes, draw.shaders, draw.numShaders, i, NULL, 0, NULL ) ) {
 				UE_SetErr( err, errLen, "out of memory reading an inline model" );
 				return 0;
 			}
@@ -377,6 +428,84 @@ int UE_LoadBspMeshes( const unsigned char *data, int size, ueMesh_t *world, ueMe
 	if ( doorName ) {
 		Q_strncpyz( doorName, door->name, doorNameLen );
 	}
+	return 1;
+}
+
+int UE_CountBspModels( const unsigned char *data, int size, int *numModels, char *err, int errLen ) {
+	ueBspDraw_t draw;
+
+	if ( !numModels ) {
+		UE_SetErr( err, errLen, "model count pointer is missing" );
+		return 0;
+	}
+	*numModels = 0;
+	if ( !UE_OpenDraw( data, size, &draw, NULL, NULL, err, errLen ) ) {
+		return 0;
+	}
+	*numModels = draw.numModels;
+	return 1;
+}
+
+int UE_LoadBspModel( const unsigned char *data, int size, int modelIndex, ueMesh_t *mesh, ueSection_t *sections, int maxSections, int *numSections, char *err, int errLen ) {
+	ueBspDraw_t draw;
+	char name[UE_NAME_MAX];
+
+	if ( numSections ) {
+		*numSections = 0;
+	}
+	if ( !mesh ) {
+		UE_SetErr( err, errLen, "mesh pointer is missing" );
+		return 0;
+	}
+	memset( mesh, 0, sizeof( *mesh ) );
+	if ( !UE_OpenDraw( data, size, &draw, NULL, NULL, err, errLen ) ) {
+		return 0;
+	}
+	if ( modelIndex < 0 || modelIndex >= draw.numModels ) {
+		UE_SetErr( err, errLen, "model index is out of range" );
+		return 0;
+	}
+	Com_sprintf( name, sizeof( name ), "*%d", modelIndex );
+	UE_ClearMesh( mesh, name );
+	if ( !UE_FillModel( mesh, draw.models, draw.numModels, draw.surfs, draw.numSurfs, draw.verts, draw.numVerts, draw.indexes, draw.numIndexes, draw.shaders, draw.numShaders, modelIndex, sections, maxSections, numSections ) ) {
+		UE_FreeMesh( mesh );
+		if ( sections && numSections && maxSections > 0 && *numSections >= maxSections ) {
+			UE_SetErr( err, errLen, "section table is full" );
+		} else {
+			UE_SetErr( err, errLen, "out of memory reading the model" );
+		}
+		return 0;
+	}
+	return 1;
+}
+
+int UE_CopyBspEntities( const unsigned char *data, int size, char **text, char *err, int errLen ) {
+	ueBspDraw_t draw;
+	const char *ents = NULL;
+	int entLen = 0;
+	char *copy;
+
+	if ( !text ) {
+		UE_SetErr( err, errLen, "entity pointer is missing" );
+		return 0;
+	}
+	*text = NULL;
+	if ( !UE_OpenDraw( data, size, &draw, &ents, &entLen, err, errLen ) ) {
+		return 0;
+	}
+	if ( entLen < 0 ) {
+		entLen = 0;
+	}
+	copy = (char *)malloc( (size_t)entLen + 1 );
+	if ( !copy ) {
+		UE_SetErr( err, errLen, "out of memory copying entities" );
+		return 0;
+	}
+	if ( entLen > 0 && ents ) {
+		memcpy( copy, ents, (size_t)entLen );
+	}
+	copy[entLen] = '\0';
+	*text = copy;
 	return 1;
 }
 
@@ -499,6 +628,235 @@ int UE_LoadMd3( const unsigned char *data, int size, const char *name, ueMesh_t 
 		surf = (const md3Surface_t *)( (const unsigned char *)surf + LittleLong( surf->ofsEnd ) );
 	}
 	return 1;
+}
+
+static int UE_SpanOk( const unsigned char *data, int size, const void *ptr, int bytes ) {
+	const unsigned char *begin = (const unsigned char *)ptr;
+	if ( bytes < 0 || begin < data ) {
+		return 0;
+	}
+	if ( (size_t)( begin - data ) > (size_t)size ) {
+		return 0;
+	}
+	if ( (size_t)bytes > (size_t)size - (size_t)( begin - data ) ) {
+		return 0;
+	}
+	return 1;
+}
+
+int UE_LoadMd3Morph( const unsigned char *data, int size, const char *name, ueMesh_t *mesh, ueMd3Pose_t *pose, float **xyz, float **normals, char **frameNames, ueMd3Surf_t *surfs, int maxSurfs, int *numSurfs, char *err, int errLen ) {
+	const md3Header_t *header;
+	const md3Frame_t *frames;
+	int numFrames, numTags, numSurfaces, i, f, v;
+	int totalVerts = 0;
+	int surfaceOfs;
+
+	if ( xyz ) {
+		*xyz = NULL;
+	}
+	if ( normals ) {
+		*normals = NULL;
+	}
+	if ( frameNames ) {
+		*frameNames = NULL;
+	}
+	if ( numSurfs ) {
+		*numSurfs = 0;
+	}
+	memset( pose, 0, sizeof( *pose ) );
+	UE_ClearMesh( mesh, name );
+	if ( !xyz || !normals || !frameNames || !surfs || !numSurfs ) {
+		UE_SetErr( err, errLen, "MD3 morph output is missing" );
+		return 0;
+	}
+	if ( size < (int)sizeof( md3Header_t ) ) {
+		UE_SetErr( err, errLen, "MD3 is too small" );
+		return 0;
+	}
+	header = (const md3Header_t *)data;
+	if ( LittleLong( header->ident ) != MD3_IDENT || LittleLong( header->version ) != MD3_VERSION ) {
+		UE_SetErr( err, errLen, "MD3 ident or version is wrong" );
+		return 0;
+	}
+	numFrames = LittleLong( header->numFrames );
+	numTags = LittleLong( header->numTags );
+	numSurfaces = LittleLong( header->numSurfaces );
+	if ( numFrames < 1 || numFrames > MD3_MAX_FRAMES || numTags < 0 || numTags > MD3_MAX_TAGS || numSurfaces < 0 || numSurfaces > MD3_MAX_SURFACES ) {
+		UE_SetErr( err, errLen, "MD3 counts are out of range" );
+		return 0;
+	}
+	frames = (const md3Frame_t *)( data + LittleLong( header->ofsFrames ) );
+	if ( !UE_SpanOk( data, size, frames, numFrames * (int)sizeof( md3Frame_t ) ) ) {
+		UE_SetErr( err, errLen, "MD3 frames are out of range" );
+		return 0;
+	}
+	*frameNames = (char *)malloc( (size_t)numFrames * 16 );
+	if ( !*frameNames ) {
+		UE_SetErr( err, errLen, "out of memory copying MD3 frame names" );
+		return 0;
+	}
+	for ( f = 0; f < numFrames; f++ ) {
+		memcpy( *frameNames + f * 16, frames[f].name, 16 );
+		( *frameNames )[f * 16 + 15] = '\0';
+	}
+	VectorCopy( frames[0].bounds[0], mesh->mins );
+	VectorCopy( frames[0].bounds[1], mesh->maxs );
+	VectorCopy( frames[0].bounds[0], pose->mins );
+	VectorCopy( frames[0].bounds[1], pose->maxs );
+	pose->numFrames = numFrames;
+	pose->numTags = numTags;
+	if ( numTags > 0 ) {
+		const md3Tag_t *src = (const md3Tag_t *)( data + LittleLong( header->ofsTags ) );
+		if ( !UE_SpanOk( data, size, src, numFrames * numTags * (int)sizeof( md3Tag_t ) ) ) {
+			UE_SetErr( err, errLen, "MD3 tags are out of range" );
+			free( *frameNames );
+			*frameNames = NULL;
+			return 0;
+		}
+		pose->tags = (ueMd3Tag_t *)malloc( (size_t)numFrames * (size_t)numTags * sizeof( ueMd3Tag_t ) );
+		if ( !pose->tags ) {
+			UE_SetErr( err, errLen, "out of memory copying MD3 tags" );
+			free( *frameNames );
+			*frameNames = NULL;
+			return 0;
+		}
+		for ( f = 0; f < numFrames; f++ ) {
+			for ( i = 0; i < numTags; i++ ) {
+				const md3Tag_t *tag = &src[f * numTags + i];
+				ueMd3Tag_t *dst = &pose->tags[f * numTags + i];
+				int a;
+				Q_strncpyz( dst->name, tag->name, sizeof( dst->name ) );
+				VectorCopy( tag->origin, dst->origin );
+				for ( a = 0; a < 3; a++ ) {
+					dst->axis[a * 3 + 0] = tag->axis[a][0];
+					dst->axis[a * 3 + 1] = tag->axis[a][1];
+					dst->axis[a * 3 + 2] = tag->axis[a][2];
+				}
+			}
+		}
+	}
+	surfaceOfs = LittleLong( header->ofsSurfaces );
+	for ( i = 0; i < numSurfaces; i++ ) {
+		const md3Surface_t *surf;
+		int numVerts, numTris;
+		if ( surfaceOfs < 0 || surfaceOfs > size - (int)sizeof( md3Surface_t ) ) {
+			UE_SetErr( err, errLen, "MD3 surface is out of range" );
+			goto fail;
+		}
+		surf = (const md3Surface_t *)( data + surfaceOfs );
+		numVerts = LittleLong( surf->numVerts );
+		numTris = LittleLong( surf->numTriangles );
+		if ( LittleLong( surf->numFrames ) != numFrames || numVerts < 0 || numTris < 0 || numVerts > MD3_MAX_VERTS || numTris > MD3_MAX_TRIANGLES ) {
+			UE_SetErr( err, errLen, "MD3 surface counts are out of range" );
+			goto fail;
+		}
+		if ( i >= maxSurfs ) {
+			UE_SetErr( err, errLen, "MD3 surface table is full" );
+			goto fail;
+		}
+		if ( LittleLong( surf->ofsEnd ) < (int)sizeof( md3Surface_t ) ) {
+			UE_SetErr( err, errLen, "MD3 surface end is out of range" );
+			goto fail;
+		}
+		totalVerts += numVerts;
+		surfaceOfs += LittleLong( surf->ofsEnd );
+	}
+	if ( totalVerts > 0 ) {
+		*xyz = (float *)malloc( (size_t)numFrames * (size_t)totalVerts * 3 * sizeof( float ) );
+		*normals = (float *)malloc( (size_t)numFrames * (size_t)totalVerts * 3 * sizeof( float ) );
+		if ( !*xyz || !*normals ) {
+			UE_SetErr( err, errLen, "out of memory reading MD3 frames" );
+			goto fail;
+		}
+	}
+	surfaceOfs = LittleLong( header->ofsSurfaces );
+	for ( i = 0; i < numSurfaces; i++ ) {
+		const md3Surface_t *surf = (const md3Surface_t *)( data + surfaceOfs );
+		int numVerts = LittleLong( surf->numVerts );
+		int numTris = LittleLong( surf->numTriangles );
+		int numShaders = LittleLong( surf->numShaders );
+		const md3Triangle_t *tris = (const md3Triangle_t *)( (const unsigned char *)surf + LittleLong( surf->ofsTriangles ) );
+		const md3St_t *sts = (const md3St_t *)( (const unsigned char *)surf + LittleLong( surf->ofsSt ) );
+		const md3XyzNormal_t *xyzNormals = (const md3XyzNormal_t *)( (const unsigned char *)surf + LittleLong( surf->ofsXyzNormals ) );
+		const md3Shader_t *shaders = (const md3Shader_t *)( (const unsigned char *)surf + LittleLong( surf->ofsShaders ) );
+		ueMd3Surf_t *out = &surfs[*numSurfs];
+		int base = mesh->numVerts;
+		if ( numVerts > 0 && ( !UE_SpanOk( data, size, sts, numVerts * (int)sizeof( md3St_t ) ) ||
+		     !UE_SpanOk( data, size, xyzNormals, numFrames * numVerts * (int)sizeof( md3XyzNormal_t ) ) ) ) {
+			UE_SetErr( err, errLen, "MD3 vertices are out of range" );
+			goto fail;
+		}
+		if ( numTris > 0 && !UE_SpanOk( data, size, tris, numTris * (int)sizeof( md3Triangle_t ) ) ) {
+			UE_SetErr( err, errLen, "MD3 triangles are out of range" );
+			goto fail;
+		}
+		memset( out, 0, sizeof( *out ) );
+		Q_strncpyz( out->name, surf->name, sizeof( out->name ) );
+		if ( numShaders > 0 && UE_SpanOk( data, size, shaders, (int)sizeof( md3Shader_t ) ) ) {
+			Q_strncpyz( out->shader, shaders[0].name, sizeof( out->shader ) );
+		}
+		out->firstVert = base;
+		out->numVerts = numVerts;
+		out->firstIndex = mesh->numIndices;
+		for ( v = 0; v < numVerts; v++ ) {
+			ueVertex_t vert;
+			vert.xyz[0] = (float)LittleShort( xyzNormals[v].xyz[0] ) * MD3_XYZ_SCALE;
+			vert.xyz[1] = (float)LittleShort( xyzNormals[v].xyz[1] ) * MD3_XYZ_SCALE;
+			vert.xyz[2] = (float)LittleShort( xyzNormals[v].xyz[2] ) * MD3_XYZ_SCALE;
+			vert.st[0] = sts[v].st[0];
+			vert.st[1] = sts[v].st[1];
+			UE_DecodeNormal( LittleShort( xyzNormals[v].normal ), vert.normal );
+			if ( !UE_AddVert( mesh, &vert ) ) {
+				UE_SetErr( err, errLen, "out of memory reading MD3 vertices" );
+				goto fail;
+			}
+			for ( f = 0; f < numFrames; f++ ) {
+				const md3XyzNormal_t *src = &xyzNormals[f * numVerts + v];
+				float *dst = *xyz + ( ( f * totalVerts + base + v ) * 3 );
+				float decoded[3];
+				dst[0] = (float)LittleShort( src->xyz[0] ) * MD3_XYZ_SCALE;
+				dst[1] = (float)LittleShort( src->xyz[1] ) * MD3_XYZ_SCALE;
+				dst[2] = (float)LittleShort( src->xyz[2] ) * MD3_XYZ_SCALE;
+				UE_DecodeNormal( LittleShort( src->normal ), decoded );
+				( *normals )[( f * totalVerts + base + v ) * 3 + 0] = decoded[0];
+				( *normals )[( f * totalVerts + base + v ) * 3 + 1] = decoded[1];
+				( *normals )[( f * totalVerts + base + v ) * 3 + 2] = decoded[2];
+			}
+		}
+		for ( v = 0; v < numTris; v++ ) {
+			int a = LittleLong( tris[v].indexes[0] );
+			int b = LittleLong( tris[v].indexes[1] );
+			int c = LittleLong( tris[v].indexes[2] );
+			if ( a < 0 || b < 0 || c < 0 || a >= numVerts || b >= numVerts || c >= numVerts ) {
+				continue;
+			}
+			if ( !UE_AddIndex( mesh, (unsigned)( base + a ) ) ||
+			     !UE_AddIndex( mesh, (unsigned)( base + b ) ) ||
+			     !UE_AddIndex( mesh, (unsigned)( base + c ) ) ) {
+				UE_SetErr( err, errLen, "out of memory reading MD3 triangles" );
+				goto fail;
+			}
+		}
+		out->numIndices = mesh->numIndices - out->firstIndex;
+		( *numSurfs )++;
+		surfaceOfs += LittleLong( surf->ofsEnd );
+	}
+	if ( mesh->numVerts == 0 ) {
+		mesh->mins[0] = mesh->mins[1] = mesh->mins[2] = 0;
+		mesh->maxs[0] = mesh->maxs[1] = mesh->maxs[2] = 0;
+	}
+	return 1;
+fail:
+	UE_FreeMesh( mesh );
+	UE_FreePose( pose );
+	free( *xyz );
+	free( *normals );
+	free( *frameNames );
+	*xyz = NULL;
+	*normals = NULL;
+	*frameNames = NULL;
+	*numSurfs = 0;
+	return 0;
 }
 
 void UE_FreePose( ueMd3Pose_t *pose ) {

@@ -41,3 +41,10 @@ profile
 *.opensdf
 *.suo
 /.vs
+
+# Retail geometry imported by misc/ue_porter/import_gltf.py
+misc/ue_spike/Ioq3Spike/Content/Porter/
+misc/ue_spike/Ioq3Spike/Saved/
+misc/ue_spike/Ioq3Spike/Intermediate/
+misc/ue_spike/Ioq3Spike/DerivedDataCache/
+misc/ue_spike/Ioq3Spike/Binaries/

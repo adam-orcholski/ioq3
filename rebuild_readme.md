@@ -99,4 +99,25 @@ The renderer retries the port about once a second, so the listener can start sec
 
 `build-spike\Release\ioq3ded.exe` is the dedicated server. A checked run served `q3dm1` on `127.0.0.1:27960`, and the client joined with `+connect 127.0.0.1`. The picture showed that map and the old HUD.
 
+`build-spike\Release\ue_porter.exe` reads a pk3 and writes the BSP-only map list. A checked run of the Steam `pak0.pk3` found 31 maps, no `.map` files, and no load failures. The report is `misc/ue_porter/retail-bsp-only.txt`.
+
+```
+build-spike\Release\ue_porter.exe "D:\SteamLibrary\steamapps\common\Quake 3 Arena\baseq3\pak0.pk3" misc\ue_porter\retail-bsp-only.txt
+```
+
+`ue_porter export` writes one BSP as glTF and a shader manifest. Surfaces stay flat. Families and the first texture path come from `scripts/*.shader`. Pictures are not copied. The checked `q3dm2` file matched the live picture: world 27826 verts, inline `*1` and `*2` 24 verts each. The same manifest lists the entity lump: worldspawn message House of Pain, 79 lights, 27 misc_model props, and doors `*1` and `*2`. Origins stay out of the vertices. Fog brushes are listed the same way. `q3dm2` has none. A checked `q3dm4` recorded `textures/sfx/xdensegreyfog` on 197 surfaces, and `q3dm9` recorded six fogs whose surface counts match the BSP. The same export writes `model` and `model2` MD3s found in `pak0.pk3` through `pak8.pk3`. `q3dm2` lists 10 missing mapobject meshes. `q3dm0` wrote `fembotbig.gltf` and `xray.gltf`. Origins stay out of those meshes. `ue_porter batch` repeats that export for every BSP in the pak and writes a failure report. A checked run of the Steam `pak0.pk3` exported 31 maps with 0 failures. The report is `misc/ue_porter/retail-bsp-export.txt`. The glTF files stay out of the repo. Those meshes are retail geometry and were written under `%TEMP%\ioq3-spike\porter`, not into the repo.
+
+```
+build-spike\Release\ue_porter.exe export "D:\SteamLibrary\steamapps\common\Quake 3 Arena\baseq3\pak0.pk3" maps/q3dm2.bsp %TEMP%\ioq3-spike\porter
+build-spike\Release\ue_porter.exe batch "D:\SteamLibrary\steamapps\common\Quake 3 Arena\baseq3\pak0.pk3" %TEMP%\ioq3-spike\porter\batch misc\ue_porter\retail-bsp-export.txt
+```
+
+`ue_porter md3` writes one MD3 as morph targets plus tag sockets. Frame 0 is the imported pose. A checked sarge `lower.md3` was 363 verts and 191 frames. When the MD3 has more than one frame, the glTF also has one joint named `md3` with every vertex weighted to it. UE 5.9 keeps those morph targets only on a skeletal mesh. The manifest names each skin surface as a glTF primitive slot. `lower_default.skin` puts `l_legs` on slot 0. Tag names that are not surfaces have no slot. The files stay under `%TEMP%\ioq3-spike\porter`.
+
+`misc/ue_porter/import_gltf.py` imports that glTF with `UnrealEditor-Cmd -ExecutePythonScript`. The path is the `IOQ3_PORTER_GLTF` environment variable. Nanite is enabled on `modelN` only. `modelN_blend` stays a normal mesh. Inline models are movable actors and the world stays static. A glTF that has morph targets imports as a skeletal mesh and stays non-Nanite. Scale stays 1. A checked `q3dm2` import wrote `/Game/Porter/q3dm2_picture`. A checked sarge `lower.md3` import wrote `/Game/Porter/lower_picture`: 336 tris, 190 morph targets, and frame 0 as the base pose. Retail assets under `Content/Porter` are gitignored. The startup map is still `/Engine/Maps/Entry`.
+
+```
+build-spike\Release\ue_porter.exe md3 "D:\SteamLibrary\steamapps\common\Quake 3 Arena\baseq3\pak0.pk3" models/players/sarge/lower.md3 %TEMP%\ioq3-spike\porter
+```
+
 One window: run ioquake3 and leave `ue_spike_view` closed. The renderer starts `UnrealEditor.exe -game` on `misc/ue_spike/Ioq3Spike/Ioq3Spike.uproject` and hides the SDL window. Click the Ioq3Spike window and walk with WASD and the mouse. The game mode spawns `ASpikeReceiver`, which binds the same port. Auto exposure is off. The startup map is `/Engine/Maps/Entry`, and template static meshes in that level are destroyed so they do not cover the Quake geometry. World, door, and player materials are emissive, with a lit response for dynamic lights. The world is tinted by face normal so a hall is not one flat color. A checked `q3dm2` run showed the gothic halls, and walking in that window moved the camera.
