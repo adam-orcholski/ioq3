@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Components/PointLightComponent.h"
 #include "Engine/Texture2D.h"
 #include "GameFramework/Actor.h"
 #include "InputCoreTypes.h"
@@ -41,6 +42,7 @@ private:
 		TArray<FVector> Normals;
 		TArray<FVector2D> UVs;
 		UProceduralMeshComponent* Component = nullptr;
+		UProceduralMeshComponent* ViewComponent = nullptr;
 	};
 
 	struct FSpikeEnt
@@ -48,6 +50,7 @@ private:
 		FString Name;
 		FVector Origin = FVector::ZeroVector;
 		float Axis[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+		int32 RenderFx = 0;
 	};
 
 	struct FWatchKey
@@ -56,6 +59,13 @@ private:
 		int32 Quake = 0;
 		int32 Char = 0;
 		bool bDown = false;
+	};
+
+	struct FSpikeLight
+	{
+		FVector Origin = FVector::ZeroVector;
+		float Radius = 0.f;
+		FLinearColor Color = FLinearColor::White;
 	};
 
 	struct FSpikeQuad
@@ -76,7 +86,9 @@ private:
 	void Poll();
 	void Consume(const uint8* Data, int32 Len);
 	void BuildMesh(FSpikeMesh& Mesh);
+	void EnsureViewComponent(FSpikeMesh& Mesh);
 	void ApplyFrame();
+	void ApplyLights();
 	void AddFillLight(const FRotator& Rotation);
 	void CaptureInput();
 	void SendInput();
@@ -106,8 +118,15 @@ private:
 	UPROPERTY()
 	TObjectPtr<UMaterialInterface> PlayerMaterial;
 
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> ViewWeaponMaterial;
+
 	TArray<FSpikeMesh> Meshes;
 	TArray<FSpikeEnt> Ents;
+	TArray<FSpikeLight> Lights;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UPointLightComponent>> LightPool;
 	FVector CamOrigin = FVector::ZeroVector;
 	FVector CamForward = FVector::ForwardVector;
 	FVector CamUp = FVector::UpVector;
@@ -132,6 +151,9 @@ private:
 	float QuadVidW = 1280.f;
 	float QuadVidH = 720.f;
 	bool bLoggedQuads = false;
+	bool bLoggedViewWeapon = false;
+	bool bLoggedLight = false;
+	bool bLoggedCinematic = false;
 
 	UPROPERTY()
 	TArray<TObjectPtr<UTexture2D>> Images;

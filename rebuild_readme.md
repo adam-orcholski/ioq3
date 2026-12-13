@@ -44,7 +44,7 @@ On this machine those workloads are installed: Desktop development with C++, .NE
 
 ## Phase 0
 
-`renderer_unreal.dll` is a normal refexport (`cl_renderer unreal`). ioquake3 keeps the simulation. On Windows it launches the Unreal picture and hides its own SDL window. Mouse and keys in the Unreal window are sent back on the same socket. Each frame it sends the camera, the world mesh, one inline model, and one player family to `127.0.0.1:27971`. View weapons and mirror-only bodies are not drawn yet.
+`renderer_unreal.dll` is a normal refexport (`cl_renderer unreal`). ioquake3 keeps the simulation. On Windows it launches the Unreal picture and hides its own SDL window. Mouse and keys in the Unreal window are sent back on the same socket. Each frame it sends the camera, the world mesh, one inline model, one player family, and `models/weapons2` meshes to `127.0.0.1:27971`. The view weapon is drawn in front of the world. Retail hand files have tags and no triangles, so the fist is absent. The local body is still hidden in the eye view.
 
 The listener draws the picture. Two listeners exist and they use the same port, so run only one:
 
@@ -61,7 +61,7 @@ The UE receiver converts a point `(x, y, z)` to `(x, -y, z) * 2.54`. After that 
 
 Player meshes are MD3 frame 0 on the convert path, not a skeleton. The spike latches the first `models/players/<name>/` family and accepts `lower`, `upper`, and `head` for that family. Tags are still lerped inside the renderer. A live `q3dm2` run sent Uriel `lower.md3` (261 verts) and `upper.md3` (265 verts). The default head model is Sarge, a different family, so the head was not sent.
 
-World, door, and player meshes are still flat colors. There are no lightmaps. Dynamic lights are in the frame packet and unused by the picture. 2D pictures are separate: shader scripts and TGA, PNG, and JPEG files become image packets, and the stretch pics drawn after the 3D scene become a quad packet. The Unreal HUD draws those quads with alpha. The C viewer ignores image and quad packets.
+World, door, and player meshes are still flat colors, drawn as emissive so the halls stay visible with auto exposure off. There are no lightmaps. Dynamic lights in the frame packet are unshadowed point lights on that color. 2D pictures are separate: shader scripts and TGA, PNG, and JPEG files become image packets, and the stretch pics drawn after the 3D scene become a quad packet. The Unreal HUD draws those quads with alpha. A fullscreen RoQ uses the same image packet, with a handle at or above 3000, and one quad. The C viewer ignores image and quad packets.
 
 ### Maps
 
@@ -97,4 +97,6 @@ build-spike\Release\ioquake3.exe +set fs_basepath "D:\SteamLibrary\steamapps\com
 
 The renderer retries the port about once a second, so the listener can start second. The client log should contain `unreal spike: maps/q3dm2.bsp world 27826 verts, door *1 24 verts` and one `unreal spike connected` line.
 
-One window: run ioquake3 and leave `ue_spike_view` closed. The renderer starts `UnrealEditor.exe -game` on `misc/ue_spike/Ioq3Spike/Ioq3Spike.uproject` and hides the SDL window. Click the Ioq3Spike window and walk with WASD and the mouse. The game mode spawns `ASpikeReceiver`, which binds the same port. Auto exposure is off. The startup map is `/Engine/Maps/Entry`, and template static meshes in that level are destroyed so they do not cover the Quake geometry. World, door, and player materials are unlit. The world is tinted by face normal so a hall is not one flat color. A checked `q3dm2` run showed the gothic halls, and walking in that window moved the camera.
+`build-spike\Release\ioq3ded.exe` is the dedicated server. A checked run served `q3dm1` on `127.0.0.1:27960`, and the client joined with `+connect 127.0.0.1`. The picture showed that map and the old HUD.
+
+One window: run ioquake3 and leave `ue_spike_view` closed. The renderer starts `UnrealEditor.exe -game` on `misc/ue_spike/Ioq3Spike/Ioq3Spike.uproject` and hides the SDL window. Click the Ioq3Spike window and walk with WASD and the mouse. The game mode spawns `ASpikeReceiver`, which binds the same port. Auto exposure is off. The startup map is `/Engine/Maps/Entry`, and template static meshes in that level are destroyed so they do not cover the Quake geometry. World, door, and player materials are emissive, with a lit response for dynamic lights. The world is tinted by face normal so a hall is not one flat color. A checked `q3dm2` run showed the gothic halls, and walking in that window moved the camera.

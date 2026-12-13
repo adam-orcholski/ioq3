@@ -11,6 +11,7 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerInput.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -22,6 +23,7 @@
 namespace
 {
 	constexpr int32 SpikePort = 27971;
+	constexpr int32 RfFirstPerson = 0x0004;
 	constexpr uint32 MsgHello = 1;
 	constexpr uint32 MsgMesh = 2;
 	constexpr uint32 MsgFrame = 3;
@@ -65,6 +67,33 @@ namespace
 		return Tex;
 	}
 
+	void FinishLitEmissive(UMaterial* Material, UMaterialExpression* ColorExpr)
+	{
+		UMaterialExpressionConstant* Rough = NewObject<UMaterialExpressionConstant>(Material);
+		UMaterialExpressionConstant* Spec = NewObject<UMaterialExpressionConstant>(Material);
+		Rough->R = 1.f;
+		Spec->R = 0.f;
+		Material->MaterialDomain = MD_Surface;
+		Material->BlendMode = BLEND_Opaque;
+		Material->SetShadingModel(MSM_DefaultLit);
+		Material->TwoSided = true;
+		ColorExpr->Material = Material;
+		Rough->Material = Material;
+		Spec->Material = Material;
+		Material->GetExpressionCollection().AddExpression(ColorExpr);
+		Material->GetExpressionCollection().AddExpression(Rough);
+		Material->GetExpressionCollection().AddExpression(Spec);
+		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
+		{
+			EditorData->EmissiveColor.Connect(0, ColorExpr);
+			EditorData->BaseColor.Connect(0, ColorExpr);
+			EditorData->Roughness.Connect(0, Rough);
+			EditorData->Specular.Connect(0, Spec);
+		}
+		Material->UpdateCachedExpressionData();
+		Material->ForceRecompileForRendering();
+	}
+
 	void FinishUnlit(UMaterial* Material, UMaterialExpression* Emissive)
 	{
 		Material->MaterialDomain = MD_Surface;
@@ -86,7 +115,7 @@ namespace
 		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
 		UMaterialExpressionConstant3Vector* Constant = NewObject<UMaterialExpressionConstant3Vector>(Material);
 		Constant->Constant = Color;
-		FinishUnlit(Material, Constant);
+		FinishLitEmissive(Material, Constant);
 		return Material;
 	}
 
@@ -94,7 +123,36 @@ namespace
 	{
 		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
 		UMaterialExpressionVertexColor* VertexColor = NewObject<UMaterialExpressionVertexColor>(Material);
-		FinishUnlit(Material, VertexColor);
+		FinishLitEmissive(Material, VertexColor);
+		return Material;
+	}
+
+	/* Quake draws the view weapon with glDepthRange(0, 0.3) so nearby walls do
+	   not hide it. This unlit picture uses a translucent pass that skips the
+	   depth test, which keeps the gun in front of the world and under the HUD. */
+	UMaterial* MakeViewWeaponMaterial(UObject* Outer, const FName Name, const FLinearColor Color)
+	{
+		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
+		UMaterialExpressionConstant3Vector* Constant = NewObject<UMaterialExpressionConstant3Vector>(Material);
+		UMaterialExpressionConstant* Opacity = NewObject<UMaterialExpressionConstant>(Material);
+		Constant->Constant = Color;
+		Opacity->R = 1.f;
+		Material->MaterialDomain = MD_Surface;
+		Material->BlendMode = BLEND_Translucent;
+		Material->SetShadingModel(MSM_Unlit);
+		Material->TwoSided = true;
+		Material->bDisableDepthTest = true;
+		Constant->Material = Material;
+		Opacity->Material = Material;
+		Material->GetExpressionCollection().AddExpression(Constant);
+		Material->GetExpressionCollection().AddExpression(Opacity);
+		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
+		{
+			EditorData->EmissiveColor.Connect(0, Constant);
+			EditorData->Opacity.Connect(0, Opacity);
+		}
+		Material->UpdateCachedExpressionData();
+		Material->ForceRecompileForRendering();
 		return Material;
 	}
 }
@@ -177,18 +235,19 @@ void ASpikeReceiver::BeginPlay()
 		Camera->PostProcessSettings.AutoExposureApplyPhysicalCameraExposure = false;
 	}
 
-	/* Lit materials stay black here: auto exposure is off and the Entry map's
-	   lights do not reach the converted Quake geometry. */
+	/* Emissive keeps the hall colors readable with auto exposure off. The lit
+	   base color is what dynamic lights add on top of that. */
 	/* Vertex color, not one flat gray. Same-color walls hide every edge, so the
 	   world tint follows the face normal and the room shape stays readable. */
 	WorldMaterial = MakeUnlitVertexColor(this, TEXT("SpikeWorld"));
 	DoorMaterial = MakeUnlitColor(this, TEXT("SpikeDoor"), FLinearColor(0.88f, 0.25f, 0.25f));
 	PlayerMaterial = MakeUnlitColor(this, TEXT("SpikePlayer"), FLinearColor(0.19f, 0.75f, 0.38f));
+	ViewWeaponMaterial = MakeViewWeaponMaterial(this, TEXT("SpikeViewWeapon"), FLinearColor(0.72f, 0.62f, 0.42f));
 	bUnlitPicture = WorldMaterial && DoorMaterial && PlayerMaterial
-		&& WorldMaterial->GetMaterial() && WorldMaterial->GetMaterial()->GetShadingModels().HasShadingModel(MSM_Unlit);
+		&& WorldMaterial->GetMaterial() && WorldMaterial->GetMaterial()->GetShadingModels().HasShadingModel(MSM_DefaultLit);
 	if (bUnlitPicture)
 	{
-		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: unlit picture materials"));
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: emissive picture, dynamic lights on"));
 	}
 	else
 	{
@@ -385,6 +444,25 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 	}
 }
 
+void ASpikeReceiver::EnsureViewComponent(FSpikeMesh& Mesh)
+{
+	if (Mesh.ViewComponent || Mesh.Vertices.Num() < 1)
+	{
+		return;
+	}
+	Mesh.ViewComponent = NewObject<UProceduralMeshComponent>(this);
+	Mesh.ViewComponent->SetupAttachment(GetRootComponent());
+	Mesh.ViewComponent->RegisterComponent();
+	TArray<FProcMeshTangent> Tangents;
+	TArray<FLinearColor> Colors;
+	Colors.Init(FLinearColor(0.72f, 0.62f, 0.42f), Mesh.Vertices.Num());
+	Mesh.ViewComponent->CreateMeshSection_LinearColor(0, Mesh.Vertices, Mesh.Indices, Mesh.Normals, Mesh.UVs, Colors, Tangents, false);
+	Mesh.ViewComponent->SetMaterial(0, ViewWeaponMaterial ? ViewWeaponMaterial : PlayerMaterial);
+	Mesh.ViewComponent->SetTranslucentSortPriority(100);
+	Mesh.ViewComponent->SetVisibility(false);
+	Mesh.ViewComponent->SetCastShadow(false);
+}
+
 void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 {
 	const uint8* P = Data;
@@ -515,7 +593,18 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 			Images.SetNum((int32)Handle + 1);
 		}
 		Images[Handle] = Tex;
-		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: image %u %dx%d"), Handle, W, H);
+		if (Handle >= 3000)
+		{
+			if (!bLoggedCinematic)
+			{
+				bLoggedCinematic = true;
+				UE_LOG(LogTemp, Display, TEXT("ioq3 spike: cinematic %u %dx%d"), Handle, W, H);
+			}
+		}
+		else
+		{
+			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: image %u %dx%d"), Handle, W, H);
+		}
 		return;
 	}
 	if (Type == MsgQuads)
@@ -617,13 +706,42 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 		ReadU32(P, End, Ok);
 		ReadU32(P, End, Ok);
 		ReadF32(P, End, Ok);
-		ReadU32(P, End, Ok);
+		Ent.RenderFx = (int32)ReadU32(P, End, Ok);
 		ReadU32(P, End, Ok);
 		if (!Ok)
 		{
 			return;
 		}
 		Next.Add(MoveTemp(Ent));
+	}
+	const uint16 NumLights = ReadU16(P, End, Ok);
+	TArray<FSpikeLight> NextLights;
+	if (Ok)
+	{
+		NextLights.Reserve(FMath::Min((int32)NumLights, 32));
+	}
+	for (uint16 i = 0; i < NumLights; i++)
+	{
+		const float Lx = ReadF32(P, End, Ok);
+		const float Ly = ReadF32(P, End, Ok);
+		const float Lz = ReadF32(P, End, Ok);
+		const float Radius = ReadF32(P, End, Ok);
+		const float R = ReadF32(P, End, Ok);
+		const float G = ReadF32(P, End, Ok);
+		const float B = ReadF32(P, End, Ok);
+		if (!Ok)
+		{
+			return;
+		}
+		if (NextLights.Num() >= 32 || Radius <= 0.f)
+		{
+			continue;
+		}
+		FSpikeLight Lit;
+		Lit.Origin = ConvertPoint(Lx, Ly, Lz, Scale);
+		Lit.Radius = Radius * Scale;
+		Lit.Color = FLinearColor(R, G, B);
+		NextLights.Add(Lit);
 	}
 	CamOrigin = ConvertPoint(Ox, Oy, Oz, Scale);
 	CamForward = ConvertDir(Axis[0], Axis[1], Axis[2]).GetSafeNormal();
@@ -633,6 +751,7 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 		FovX = PacketFovX;
 	}
 	Ents = MoveTemp(Next);
+	Lights = MoveTemp(NextLights);
 	ApplyFrame();
 }
 
@@ -665,6 +784,51 @@ void ASpikeReceiver::DrawQuads(AHUD* Hud, float CanvasW, float CanvasH) const
 	}
 }
 
+void ASpikeReceiver::ApplyLights()
+{
+	while (LightPool.Num() < Lights.Num())
+	{
+		UPointLightComponent* Bulb = NewObject<UPointLightComponent>(this);
+		Bulb->SetupAttachment(GetRootComponent());
+		Bulb->SetUsingAbsoluteLocation(true);
+		Bulb->RegisterComponent();
+		Bulb->SetMobility(EComponentMobility::Movable);
+		Bulb->SetCastShadows(false);
+		Bulb->SetUseInverseSquaredFalloff(false);
+		Bulb->SetLightFalloffExponent(2.f);
+		Bulb->SetVisibility(false);
+		LightPool.Add(Bulb);
+	}
+	for (int32 i = 0; i < LightPool.Num(); i++)
+	{
+		UPointLightComponent* Bulb = LightPool[i];
+		if (!Bulb)
+		{
+			continue;
+		}
+		if (!Lights.IsValidIndex(i))
+		{
+			Bulb->SetVisibility(false);
+			continue;
+		}
+		const FSpikeLight& Lit = Lights[i];
+		const float Bright = FMath::Max3(Lit.Color.R, Lit.Color.G, Lit.Color.B);
+		Bulb->SetVisibility(true);
+		Bulb->SetWorldLocation(Lit.Origin);
+		Bulb->SetAttenuationRadius(FMath::Max(Lit.Radius, 16.f));
+		/* Radius is already centimeters. A Quake 300-unit flash is about 760 cm
+		   and lands near intensity 100, enough to tint a wall without washing it. */
+		Bulb->SetIntensity(FMath::Clamp(Lit.Radius * 0.15f * FMath::Max(Bright, 0.2f), 30.f, 500.f));
+		Bulb->SetLightColor(Lit.Color);
+	}
+	if (!bLoggedLight && Lights.Num() > 0)
+	{
+		bLoggedLight = true;
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: dlight n=%d r=%.0f at %s"),
+			Lights.Num(), Lights[0].Radius, *Lights[0].Origin.ToString());
+	}
+}
+
 void ASpikeReceiver::ApplyFrame()
 {
 	for (FSpikeMesh& Mesh : Meshes)
@@ -678,22 +842,54 @@ void ASpikeReceiver::ApplyFrame()
 			Mesh.Component->SetWorldTransform(FTransform::Identity);
 			continue;
 		}
-		const FSpikeEnt* Found = nullptr;
+		const FSpikeEnt* WorldEnt = nullptr;
+		const FSpikeEnt* ViewEnt = nullptr;
 		for (const FSpikeEnt& Ent : Ents)
 		{
-			if (Ent.Name == Mesh.Name)
+			if (Ent.Name != Mesh.Name)
 			{
-				Found = &Ent;
+				continue;
+			}
+			if (Ent.RenderFx & RfFirstPerson)
+			{
+				ViewEnt = &Ent;
+			}
+			else
+			{
+				WorldEnt = &Ent;
 			}
 		}
-		if (!Found)
+		if (!WorldEnt)
 		{
 			Mesh.Component->SetVisibility(false);
+		}
+		else
+		{
+			Mesh.Component->SetVisibility(true);
+			Mesh.Component->SetWorldTransform(FTransform(EntityMatrix(*WorldEnt)));
+		}
+		if (!ViewEnt)
+		{
+			if (Mesh.ViewComponent)
+			{
+				Mesh.ViewComponent->SetVisibility(false);
+			}
 			continue;
 		}
-		Mesh.Component->SetVisibility(true);
-		Mesh.Component->SetWorldTransform(FTransform(EntityMatrix(*Found)));
+		EnsureViewComponent(Mesh);
+		if (!Mesh.ViewComponent)
+		{
+			continue;
+		}
+		Mesh.ViewComponent->SetVisibility(true);
+		Mesh.ViewComponent->SetWorldTransform(FTransform(EntityMatrix(*ViewEnt)));
+		if (!bLoggedViewWeapon)
+		{
+			bLoggedViewWeapon = true;
+			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: view weapon %s"), *Mesh.Name);
+		}
 	}
+	ApplyLights();
 	const FRotator ViewRotation = FRotationMatrix::MakeFromXZ(CamForward, CamUp).Rotator();
 	if (Camera)
 	{
@@ -716,8 +912,8 @@ void ASpikeReceiver::ApplyFrame()
 		{
 			ViewTarget = PC->GetViewTarget();
 		}
-		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: frame cam %s fwd %s fov %.1f ents %d view %s"),
-			*CamOrigin.ToString(), *CamForward.ToString(), FovX, Ents.Num(),
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: frame cam %s fwd %s fov %.1f ents %d lights %d view %s"),
+			*CamOrigin.ToString(), *CamForward.ToString(), FovX, Ents.Num(), Lights.Num(),
 			ViewTarget == this ? TEXT("receiver") : TEXT("other"));
 		LoggedCamOrigin = CamOrigin;
 		bLoggedFrame = true;
@@ -922,9 +1118,10 @@ void ASpikeReceiver::SendInput()
 	}
 	DX = FMath::Clamp(DX, -150.f, 150.f);
 	DY = FMath::Clamp(DY, -150.f, 150.f);
-	/* MouseY from the viewport is positive when the cursor moves down, which
-	   is the same sign Quake uses for pitch. */
-	SendMouse(FMath::RoundToInt(DX), FMath::RoundToInt(DY));
+	/* The viewport's Y is positive when the cursor moves up. Quake adds a
+	   positive sample to pitch, and positive pitch looks down, so negate Y.
+	   X is passed through. */
+	SendMouse(FMath::RoundToInt(DX), FMath::RoundToInt(-DY));
 }
 
 void ASpikeReceiver::DropClient()

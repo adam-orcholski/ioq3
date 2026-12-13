@@ -75,6 +75,7 @@ static float ue_lightRadius[MAX_DLIGHTS];
 #define UE_MAX_SHADERS 512
 #define UE_MAX_QUADS 2048
 #define UE_MAX_IMAGE 2048
+#define UE_CIN_HANDLE 3000
 
 typedef struct ueShader_s {
 	char		name[MAX_QPATH];
@@ -107,6 +108,7 @@ void R_LoadTGA( const char *filename, byte **pic, int *width, int *height );
 
 static void UE_FreeShaders( void );
 static void UE_SendQuads( void );
+static void UE_AddQuad( float x, float y, float w, float h, float s1, float t1, float s2, float t2, unsigned handle );
 #ifdef _WIN32
 static int UE_SendRaw( const unsigned char *data, int len );
 static void UE_SendPacket( unsigned char *pkt, int len );
@@ -944,6 +946,29 @@ static void UE_SendImage( ueShader_t *shader, unsigned handle ) {
 	free( pkt );
 }
 
+static void UE_SendCinematic( unsigned handle, int w, int h, const byte *rgba ) {
+	int pixels;
+	int payload;
+	unsigned char *pkt;
+	if ( !rgba || ue_sock == INVALID_SOCKET || w < 1 || h < 1 ) {
+		return;
+	}
+	pixels = w * h * 4;
+	payload = 12 + pixels;
+	pkt = (unsigned char *)malloc( (size_t)payload + 4 );
+	if ( !pkt ) {
+		return;
+	}
+	UE_PutU32( pkt, (unsigned)payload );
+	UE_PutU32( pkt + 4, UE_MSG_IMAGE );
+	UE_PutU32( pkt + 8, handle );
+	UE_PutU16( pkt + 12, (unsigned)w );
+	UE_PutU16( pkt + 14, (unsigned)h );
+	memcpy( pkt + 16, rgba, (size_t)pixels );
+	UE_SendRaw( pkt, payload + 4 );
+	free( pkt );
+}
+
 static void UE_ResendImages( void ) {
 	int i;
 	for ( i = 0; i < ue_numShaders; i++ ) {
@@ -1041,12 +1066,9 @@ static void UE_SetColor( const float *rgba ) {
 	ue_rgba[3] = rgba[3];
 }
 
-static void UE_Pic( float x, float y, float w, float h, float s1, float t1, float s2, float t2, qhandle_t hShader ) {
+static void UE_AddQuad( float x, float y, float w, float h, float s1, float t1, float s2, float t2, unsigned handle ) {
 	ueQuad_t *q;
-	if ( w == 0.0f || h == 0.0f || ue_numQuads >= UE_MAX_QUADS ) {
-		return;
-	}
-	if ( hShader < 1 || hShader > ue_numShaders ) {
+	if ( w == 0.0f || h == 0.0f || ue_numQuads >= UE_MAX_QUADS || handle == 0 ) {
 		return;
 	}
 	q = &ue_quads[ue_numQuads++];
@@ -1062,13 +1084,46 @@ static void UE_Pic( float x, float y, float w, float h, float s1, float t1, floa
 	q->rgba[1] = UE_ColorByte( ue_rgba[1] );
 	q->rgba[2] = UE_ColorByte( ue_rgba[2] );
 	q->rgba[3] = UE_ColorByte( ue_rgba[3] );
-	q->handle = (unsigned)hShader;
+	q->handle = handle;
 }
-static void UE_NoRaw( int x, int y, int w, int h, int cols, int rows, const byte *data, int client, qboolean dirty ) {
-	(void)x; (void)y; (void)w; (void)h; (void)cols; (void)rows; (void)data; (void)client; (void)dirty;
+
+static void UE_Pic( float x, float y, float w, float h, float s1, float t1, float s2, float t2, qhandle_t hShader ) {
+	if ( hShader < 1 || hShader > ue_numShaders ) {
+		return;
+	}
+	UE_AddQuad( x, y, w, h, s1, t1, s2, t2, (unsigned)hShader );
 }
-static void UE_NoCinematic( int w, int h, int cols, int rows, const byte *data, int client, qboolean dirty ) {
-	(void)w; (void)h; (void)cols; (void)rows; (void)data; (void)client; (void)dirty;
+
+static int ue_cinLogged;
+
+static void UE_Cinematic( int w, int h, int cols, int rows, const byte *data, int client, qboolean dirty ) {
+	unsigned handle;
+	(void)w;
+	(void)h;
+	if ( !dirty || !data || cols < 1 || rows < 1 || cols > UE_MAX_IMAGE || rows > UE_MAX_IMAGE ) {
+		return;
+	}
+	if ( client < 0 || client > 15 ) {
+		client = 0;
+	}
+	handle = (unsigned)UE_CIN_HANDLE + (unsigned)client;
+#ifdef _WIN32
+	UE_SendCinematic( handle, cols, rows, data );
+#endif
+	if ( !ue_cinLogged ) {
+		ue_cinLogged = 1;
+		ri.Printf( PRINT_ALL, "unreal picture: cinematic %dx%d\n", cols, rows );
+	}
+}
+
+static void UE_Raw( int x, int y, int w, int h, int cols, int rows, const byte *data, int client, qboolean dirty ) {
+	unsigned handle;
+	UE_Cinematic( w, h, cols, rows, data, client, dirty );
+	if ( client < 0 || client > 15 ) {
+		client = 0;
+	}
+	handle = (unsigned)UE_CIN_HANDLE + (unsigned)client;
+	UE_AddQuad( (float)x, (float)y, (float)w, (float)h, 0.0f, 0.0f, 1.0f, 1.0f, handle );
 }
 static void UE_NoFont( const char *fontName, int pointSize, fontInfo_t *font ) {
 	(void)fontName; (void)pointSize;
@@ -1108,13 +1163,16 @@ static qhandle_t UE_RegisterModelReal( const char *name ) {
 	}
 	existing = UE_Find( name );
 	if ( existing ) {
+		if ( UE_AcceptWeaponModel( name ) && !existing->hasMesh ) {
+			return 0;
+		}
 		return UE_Handle( existing );
 	}
 	m = UE_Add( name );
 	if ( !m ) {
 		return 0;
 	}
-	if ( name[0] == '*' || !UE_AcceptPlayerModel( name ) ) {
+	if ( name[0] == '*' || ( !UE_AcceptPlayerModel( name ) && !UE_AcceptWeaponModel( name ) ) ) {
 		return UE_Handle( m );
 	}
 	Q_strncpyz( filename, name, sizeof( filename ) );
@@ -1124,6 +1182,10 @@ static qhandle_t UE_RegisterModelReal( const char *name ) {
 	len = ri.FS_ReadFile( filename, &buf );
 	if ( !buf || len <= 0 ) {
 		ri.Printf( PRINT_WARNING, "unreal spike: could not read %s\n", filename );
+		/* cgame treats 0 as missing and falls back, for example shotgun_hand. */
+		if ( UE_AcceptWeaponModel( name ) ) {
+			return 0;
+		}
 		return UE_Handle( m );
 	}
 	err[0] = '\0';
@@ -1134,12 +1196,15 @@ static qhandle_t UE_RegisterModelReal( const char *name ) {
 		UE_FreeMesh( &mesh );
 		UE_FreePose( &pose );
 		ri.FS_FreeFile( buf );
+		if ( UE_AcceptWeaponModel( name ) ) {
+			return 0;
+		}
 		return UE_Handle( m );
 	}
 	ri.FS_FreeFile( buf );
 	m->pose = pose;
 	UE_StoreMesh( m, &mesh );
-	ri.Printf( PRINT_ALL, "unreal spike: player mesh %s (%d verts)\n", name, m->mesh.numVerts );
+	ri.Printf( PRINT_ALL, "unreal spike: model %s (%d verts)\n", name, m->mesh.numVerts );
 	return UE_Handle( m );
 }
 
@@ -1219,8 +1284,8 @@ static void UE_RenderScene( const refdef_t *fd ) {
 		if ( ent->reType != RT_MODEL ) {
 			continue;
 		}
-		/* View weapons and mirror-only bodies have no first-person depth yet. */
-		if ( ent->renderfx & ( RF_FIRST_PERSON | RF_THIRD_PERSON ) ) {
+		/* Mirror-only bodies would surround the camera. View weapons are sent. */
+		if ( ent->renderfx & RF_THIRD_PERSON ) {
 			continue;
 		}
 		model = UE_ByHandle( ent->hModel );
@@ -1437,8 +1502,8 @@ refexport_t *GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.RenderScene = UE_RenderScene;
 	re.SetColor = UE_SetColor;
 	re.DrawStretchPic = UE_Pic;
-	re.DrawStretchRaw = UE_NoRaw;
-	re.UploadCinematic = UE_NoCinematic;
+	re.DrawStretchRaw = UE_Raw;
+	re.UploadCinematic = UE_Cinematic;
 	re.RegisterFont = UE_NoFont;
 	re.RemapShader = UE_NoRemap;
 	re.GetEntityToken = UE_GetEntityToken;

@@ -560,3 +560,15 @@ int UE_AcceptPlayerModel( const char *name ) {
 	}
 	return !Q_stricmp( slash + 1, "lower.md3" ) || !Q_stricmp( slash + 1, "upper.md3" ) || !Q_stricmp( slash + 1, "head.md3" );
 }
+
+int UE_AcceptWeaponModel( const char *name ) {
+	const char *prefix = "models/weapons2/";
+
+	if ( !name || Q_stricmpn( name, prefix, (int)strlen( prefix ) ) ) {
+		return 0;
+	}
+	if ( strstr( name, ".skin" ) || strstr( name, ".shader" ) ) {
+		return 0;
+	}
+	return 1;
+}

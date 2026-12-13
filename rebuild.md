@@ -328,7 +328,11 @@ build-spike\Release\ioquake3.exe +set fs_basepath "D:\SteamLibrary\steamapps\com
 
 The host has started. ioquake3 still simulates. On Windows `renderer_unreal` launches the UE 5.9 picture, hides the SDL window, and reads mouse and keys from that window back into `Com_QueueEvent`. The picture is the only window. A checked `q3dm2` run connected, showed the halls in first person, and moved the camera when the Unreal window received walk and look.
 
-2D draws are recorded after that 3D scene and sent at the end of the frame. `gfx` images (TGA, PNG, and JPEG, or the first `map` in a shader script) are uploaded once. The picture draws those stretch pics with alpha in the 1280x720 virtual window, on top of the halls. A missing image is skipped, so an untextured quad does not cover the world. View weapons, cinematics, and dynamic lights are still later host work. The map porter is phase 2.
+2D draws are recorded after that 3D scene and sent at the end of the frame. `gfx` images (TGA, PNG, and JPEG, or the first `map` in a shader script) are uploaded once. The picture draws those stretch pics with alpha in the 1280x720 virtual window, on top of the halls. A missing image is skipped, so an untextured quad does not cover the world.
+
+`models/weapons2` meshes are converted with the player. The view weapon (`RF_FIRST_PERSON`) is drawn in a pass that ignores world depth, which is this picture's stand-in for Quake's `glDepthRange(0, 0.3)`. A live `q3dm2` run placed `models/weapons2/machinegun/machinegun.md3` there. Retail `*_hand.md3` files are tags only, with no triangles, so there is no fist mesh to draw. The weapon mesh is still frame 0. The local body (`RF_THIRD_PERSON`) stays hidden so it does not fill the eye view. Dynamic lights in the frame packet are unshadowed point lights on top of that emissive color. A fullscreen RoQ frame is uploaded as an image and drawn with the 2D quads. A cinematic playing on a map surface still waits for world materials.
+
+The host exit was checked locally. `ioq3ded` served `q3dm1` on `127.0.0.1:27960`, and the Unreal client joined it. The picture showed the arena hall, the rocket launcher, and the old HUD (health, armor, ammo, weapon bar, crosshair). The map porter is phase 2.
 
 Rough total for a faithful visual host of stock Arena, converted meshes, Lumen, old HUD: on the order of 8 to 12 person-months of engineering and technical art, plus 2 to 4 person-months of environment cleanup. A true model remaster is additional character art, not additional engine work.
 

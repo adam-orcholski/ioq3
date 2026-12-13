@@ -18,7 +18,8 @@ width*height*4 bytes, row 0 at the top. Quads (6) are the 2D draws for
 that frame: u16 count, u16 vidWidth, u16 vidHeight, then count records
 of eight floats (x, y, w, h, s1, t1, s2, t2), four color bytes, and a
 u32 image handle. Coordinates are in the virtual window. t = 0 is the
-top of the image, matching the 2D stretch pics.
+top of the image, matching the 2D stretch pics. A RoQ frame uses the
+same image packet with a handle at or above 3000, then a quad.
 ===========================================================================
 */
 #ifndef UE_PROTO_H
