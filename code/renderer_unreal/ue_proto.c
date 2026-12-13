@@ -1,0 +1,193 @@
+#include "ue_proto.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+static unsigned char *UE_Alloc( int n ) {
+	unsigned char *p = (unsigned char *)malloc( (size_t)n );
+	return p;
+}
+
+static void UE_PutU16( unsigned char *p, unsigned v ) {
+	p[0] = (unsigned char)( v & 255 );
+	p[1] = (unsigned char)( ( v >> 8 ) & 255 );
+}
+
+static void UE_PutU32( unsigned char *p, unsigned v ) {
+	p[0] = (unsigned char)( v & 255 );
+	p[1] = (unsigned char)( ( v >> 8 ) & 255 );
+	p[2] = (unsigned char)( ( v >> 16 ) & 255 );
+	p[3] = (unsigned char)( ( v >> 24 ) & 255 );
+}
+
+static void UE_PutF32( unsigned char *p, float v ) {
+	unsigned u;
+	memcpy( &u, &v, 4 );
+	UE_PutU32( p, u );
+}
+
+static int UE_NameLen( const char *name ) {
+	int n = (int)strlen( name );
+	if ( n > UE_NAME_MAX ) {
+		n = UE_NAME_MAX;
+	}
+	return n;
+}
+
+static unsigned char *UE_Finish( unsigned char *payload, int payloadLen, int *outLen ) {
+	unsigned char *pkt = UE_Alloc( payloadLen + 4 );
+	if ( !pkt ) {
+		free( payload );
+		return NULL;
+	}
+	UE_PutU32( pkt, (unsigned)payloadLen );
+	memcpy( pkt + 4, payload, (size_t)payloadLen );
+	free( payload );
+	*outLen = payloadLen + 4;
+	return pkt;
+}
+
+unsigned char *UE_PackHello( int *outLen ) {
+	unsigned char *p = UE_Alloc( 12 );
+	if ( !p ) {
+		return NULL;
+	}
+	UE_PutU32( p, UE_MSG_HELLO );
+	UE_PutU32( p + 4, UE_SPIKE_VERSION );
+	UE_PutF32( p + 8, UE_SPIKE_SCALE );
+	return UE_Finish( p, 12, outLen );
+}
+
+unsigned char *UE_PackMesh( const ueMesh_t *mesh, int *outLen ) {
+	int nameLen = UE_NameLen( mesh->name );
+	int vertBytes = mesh->numVerts * (int)sizeof( ueVertex_t );
+	int indexBytes = mesh->numIndices * (int)sizeof( unsigned );
+	int payloadLen = 4 + 2 + nameLen + 12 + vertBytes + indexBytes;
+	unsigned char *p = UE_Alloc( payloadLen );
+	unsigned char *w;
+	int i;
+
+	if ( !p ) {
+		return NULL;
+	}
+	w = p;
+	UE_PutU32( w, UE_MSG_MESH );
+	w += 4;
+	UE_PutU16( w, (unsigned)nameLen );
+	w += 2;
+	memcpy( w, mesh->name, (size_t)nameLen );
+	w += nameLen;
+	UE_PutU32( w, (unsigned)mesh->numVerts );
+	w += 4;
+	UE_PutU32( w, (unsigned)mesh->numIndices );
+	w += 4;
+	UE_PutU32( w, 1 );
+	w += 4;
+	for ( i = 0; i < mesh->numVerts; i++ ) {
+		UE_PutF32( w + 0, mesh->verts[i].xyz[0] );
+		UE_PutF32( w + 4, mesh->verts[i].xyz[1] );
+		UE_PutF32( w + 8, mesh->verts[i].xyz[2] );
+		UE_PutF32( w + 12, mesh->verts[i].st[0] );
+		UE_PutF32( w + 16, mesh->verts[i].st[1] );
+		UE_PutF32( w + 20, mesh->verts[i].normal[0] );
+		UE_PutF32( w + 24, mesh->verts[i].normal[1] );
+		UE_PutF32( w + 28, mesh->verts[i].normal[2] );
+		w += 32;
+	}
+	for ( i = 0; i < mesh->numIndices; i++ ) {
+		UE_PutU32( w, mesh->indices[i] );
+		w += 4;
+	}
+	return UE_Finish( p, payloadLen, outLen );
+}
+
+unsigned char *UE_PackFrame( const ueFrame_t *frame, int *outLen ) {
+	int payloadLen = 4 + ( 3 + 9 + 2 ) * 4 + 8 + 2;
+	int e, L;
+	unsigned char *p;
+	unsigned char *w;
+
+	for ( e = 0; e < frame->numEnts; e++ ) {
+		payloadLen += 2 + UE_NameLen( frame->ents[e].name );
+		payloadLen += ( 3 + 9 ) * 4 + 8 + 4 + 8;
+	}
+	payloadLen += 2;
+	payloadLen += frame->numLights * ( 3 + 1 + 3 ) * 4;
+
+	p = UE_Alloc( payloadLen );
+	if ( !p ) {
+		return NULL;
+	}
+	w = p;
+	UE_PutU32( w, UE_MSG_FRAME );
+	w += 4;
+	for ( e = 0; e < 3; e++ ) {
+		UE_PutF32( w, frame->origin[e] );
+		w += 4;
+	}
+	for ( e = 0; e < 9; e++ ) {
+		UE_PutF32( w, frame->axis[e] );
+		w += 4;
+	}
+	UE_PutF32( w, frame->fov_x );
+	w += 4;
+	UE_PutF32( w, frame->fov_y );
+	w += 4;
+	UE_PutU32( w, (unsigned)frame->time );
+	w += 4;
+	UE_PutU32( w, (unsigned)frame->rdflags );
+	w += 4;
+	UE_PutU16( w, (unsigned)frame->numEnts );
+	w += 2;
+	for ( e = 0; e < frame->numEnts; e++ ) {
+		const ueDrawEnt_t *ent = &frame->ents[e];
+		int nameLen = UE_NameLen( ent->name );
+		UE_PutU16( w, (unsigned)nameLen );
+		w += 2;
+		memcpy( w, ent->name, (size_t)nameLen );
+		w += nameLen;
+		for ( L = 0; L < 3; L++ ) {
+			UE_PutF32( w, ent->origin[L] );
+			w += 4;
+		}
+		for ( L = 0; L < 9; L++ ) {
+			UE_PutF32( w, ent->axis[L] );
+			w += 4;
+		}
+		UE_PutU32( w, (unsigned)ent->frame );
+		w += 4;
+		UE_PutU32( w, (unsigned)ent->oldframe );
+		w += 4;
+		UE_PutF32( w, ent->backlerp );
+		w += 4;
+		UE_PutU32( w, (unsigned)ent->renderfx );
+		w += 4;
+		UE_PutU32( w, (unsigned)ent->reType );
+		w += 4;
+	}
+	UE_PutU16( w, (unsigned)frame->numLights );
+	w += 2;
+	for ( L = 0; L < frame->numLights; L++ ) {
+		int k;
+		for ( k = 0; k < 3; k++ ) {
+			UE_PutF32( w, frame->lights[L].origin[k] );
+			w += 4;
+		}
+		UE_PutF32( w, frame->lights[L].radius );
+		w += 4;
+		for ( k = 0; k < 3; k++ ) {
+			UE_PutF32( w, frame->lights[L].color[k] );
+			w += 4;
+		}
+	}
+	return UE_Finish( p, payloadLen, outLen );
+}
+
+void UE_FreeMesh( ueMesh_t *mesh ) {
+	free( mesh->verts );
+	free( mesh->indices );
+	mesh->verts = NULL;
+	mesh->indices = NULL;
+	mesh->numVerts = 0;
+	mesh->numIndices = 0;
+}

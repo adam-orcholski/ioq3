@@ -1,0 +1,100 @@
+# Graphics rebuild
+
+The analysis and the later phases are in `rebuild.md`. This file is how to set up the machine and what phase 0 actually contains.
+
+ioquake3 stays the simulation. The picture is a separate process. Do not put Unreal headers in the GPL tree.
+
+## Preconditions
+
+A legal Quake III Arena install. Phase 0 reads `pak0.pk3` through `fs_basepath`. The Steam layout used here is `D:\SteamLibrary\steamapps\common\Quake 3 Arena`.
+
+### Unreal Engine
+
+Install **Unreal Engine 5.9** from the Epic Games Launcher. That is the only Epic product the spike needs.
+
+In the engine install options, leave Android, iOS, consoles, and engine source unchecked. The Windows editor target is enough. `ProceduralMeshComponent` ships with the engine. The project turns it on. No marketplace packs, Quixel, or starter content.
+
+The project file is `misc/ue_spike/Ioq3Spike/Ioq3Spike.uproject` (`EngineAssociation` 5.9). The editor compiles `Ioq3Spike` the first time that file is opened.
+
+Unreal Engine 5.9 is installed at `D:\Unreal Engine\UE_5.9` (`++UE5+Release-5.9-CL-61469031`). `ProceduralMeshComponent` is in that install. The spike project has not been opened or compiled yet. The picture that was checked is `ue_spike_view`.
+
+### Visual Studio
+
+Modify the existing Visual Studio install. This machine has Visual Studio 18 Community, and that compiler (MSVC 14.52) already built the spike. Epic's 5.9 Visual Studio page lists Visual Studio 2026 18.0 or later for general development on the current engine line, and Visual Studio 2022 17.14 or later on the 5.8 row of the same page. MSVC minimum 14.38, recommended 14.50. Do not add an older MSVC toolset to match an old guide.
+
+Workloads:
+
+- .NET desktop development
+- Desktop development with C++
+- .NET Multi-platform App UI development
+- Game development with C++
+
+Under **Game development with C++**, in the installation details pane, tick:
+
+- C++ profiling tools
+- C++ AddressSanitizer
+- Windows 11 SDK, the newest entry (10.0.26100 or newer). One SDK is enough. Epic's version table says minimum 10.0.22621.
+- Unreal Engine installer. That checkbox is a small Visual Studio component, not the engine. Leave it unticked when the Epic Games Launcher is already installed. The Visual Studio package is an old launcher MSI, and it fails with code 1603 while that launcher is running.
+
+Leave Android, iOS, Cocos, and IncrediBuild unticked. Leave the MSVC component selected if it is already selected.
+
+.NET 10 is what Unreal Build Tool expects on Visual Studio 2026. The .NET workloads above supply it.
+
+On this machine those workloads are installed: Desktop development with C++, .NET desktop development, .NET Multi-platform App UI development, and Game development with C++. MSVC is 14.52.37025. The Windows 11 SDK is 10.0.26100.0. The .NET 10 runtime is 10.0.16. The Unreal Engine installer checkbox is off, which is the right state. `pak0.pk3` is at `D:\SteamLibrary\steamapps\common\Quake 3 Arena\baseq3`.
+
+## Phase 0
+
+`renderer_unreal.dll` is a normal refexport (`cl_renderer unreal`). It keeps a throwaway SDL window so the client still owns input. Each frame it sends the camera, the world mesh, one inline model, and one player family to `127.0.0.1:27971`.
+
+The listener draws the picture. Two listeners exist and they use the same port, so run only one:
+
+- `ue_spike_view`, the C checker. This is what was built and run.
+- `misc/ue_spike/Ioq3Spike`, the UE 5.9 project. `ASpikeReceiver` listens, builds a procedural mesh per name, and drives a camera.
+
+### What the spike publishes
+
+Protocol version 1, little-endian, scale 2.54 (one Quake unit is one inch). Each packet is `uint32 byteCount` plus a payload. Payload types are hello (1), mesh (2), and frame (3). Caps are 128 entities and 32 lights. Definitions are in `code/renderer_unreal/ue_proto.h`.
+
+Meshes come from BSP draw surfaces. Indexes are local to each surface. Nodraw and flares are skipped. Patches are tessellated at level 4. Inline brush vertices stay in the space the file stored them in. The entity origin and axis are the same transform Quake applies. The world model `*0` is drawn at the identity and is not sent again as an entity.
+
+The UE receiver converts a point `(x, y, z)` to `(x, -y, z) * 2.54`. After that vertex Y flip, an identity Quake axis stays an identity Unreal axis. Camera forward and up use the same Y flip, and horizontal field of view is `fov_x`. Both windings are emitted so the Y flip does not hide a side.
+
+Player meshes are MD3 frame 0 on the convert path, not a skeleton. The spike latches the first `models/players/<name>/` family and accepts `lower`, `upper`, and `head` for that family. Tags are still lerped inside the renderer. A live `q3dm2` run sent Uriel `lower.md3` (261 verts) and `upper.md3` (265 verts). The default head model is Sarge, a different family, so the head was not sent.
+
+There are no textures, no HUD, no shader scripts, and no lightmaps in this phase. World, door, and player are flat colors. Dynamic lights are in the packet and unused by the C viewer.
+
+### Maps
+
+Retail `q3dm1` has no inline brush models, so it cannot show a moving door. Its world still loads: 18736 verts, 16619 triangles. A downward view from the bounds center lit 333611 of 518400 pixels.
+
+`q3dm2` is the smallest stock map with a `func_door`. Door `*1` is 24 verts and 12 triangles. Drawing it alone, then shifting the origin up by 64, changed 56979 framebuffer bytes and left 45312 door pixels in view.
+
+A live `+devmap q3dm2` loaded that world, that door, and the Uriel meshes, and held one connection to the viewer. The C viewer raster is software, so the game hitches while a frame is filled.
+
+### Build
+
+From a Visual Studio x64 developer shell, with Ninja on `PATH`:
+
+```
+cmake -S . -B build-spike -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SERVER=OFF -DBUILD_GAME_QVMS=OFF -DBUILD_GAME_LIBRARIES=OFF -DUSE_OPENAL=OFF -DUSE_HTTP=OFF -DUSE_CODEC_VORBIS=OFF -DUSE_CODEC_OPUS=OFF -DUSE_VOIP=OFF -DUSE_MUMBLE=OFF -DBUILD_RENDERER_GL1=OFF -DBUILD_RENDERER_GL2=OFF
+cmake --build build-spike --target ue_spike_view renderer_unreal ioquake3
+```
+
+`BUILD_RENDERER_UNREAL` defaults on and requires `USE_RENDERER_DLOPEN`. Outputs land in `build-spike\Release\`. Copy `code\thirdparty\libs\win64\SDL2.dll` next to those executables if it is not already there.
+
+`ue_spike_view --selftest <bsp>` checks the world, and checks door motion when the map has an inline model. Extract `maps/q3dm1.bsp` or `maps/q3dm2.bsp` from `pak0.pk3`. The selftest returns 0 after printing `selftest ok`.
+
+### Run
+
+Give the game its own home directory so it does not write `baseq3` into your user profile.
+
+C picture:
+
+```
+build-spike\Release\ue_spike_view.exe
+build-spike\Release\ioquake3.exe +set fs_basepath "D:\SteamLibrary\steamapps\common\Quake 3 Arena" +set fs_homepath "%TEMP%\ioq3-spike\home" +set cl_renderer unreal +set sv_pure 0 +set s_initsound 0 +set r_fullscreen 0 +devmap q3dm2
+```
+
+The renderer retries the port about once a second, so the listener can start second. The client log should contain `unreal spike: maps/q3dm2.bsp world 27826 verts, door *1 24 verts` and one `unreal spike connected` line.
+
+UE picture: open `misc/ue_spike/Ioq3Spike/Ioq3Spike.uproject` with the 5.9 install at `D:\Unreal Engine\UE_5.9`, let it compile, and press Play. Leave `ue_spike_view` closed. The game mode spawns `ASpikeReceiver`, which binds the same port. Auto exposure is off in `Config/DefaultEngine.ini`. The startup map is `/Engine/Maps/Entry`, and template static meshes in that level are destroyed so they do not cover the Quake geometry.

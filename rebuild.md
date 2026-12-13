@@ -309,6 +309,21 @@ Estimates are one experienced person unless noted. They assume stock `baseq3` on
 
 A single showcase map, stopped at phase 3, is a reasonable end if the question is "does this look worth it." The full retail set is phase 4.
 
+## Phase 0 status
+
+The spike is in the tree. `renderer_unreal` is a refexport that publishes the world, one inline model, and one player family on `127.0.0.1:27971`. `ue_spike_view` draws that stream. `misc/ue_spike/Ioq3Spike` is a UE 5.9 project that speaks the same packets. UE 5.9 is installed at `D:\Unreal Engine\UE_5.9`. That project has not been opened or compiled. The picture that was actually checked is the C viewer. Setup details are in `rebuild_readme.md`.
+
+Retail `q3dm1` has no inline brush models, so it cannot show a moving door. Its world still loads: 18736 verts, 16619 triangles, and a downward view lit 333611 of 518400 pixels. `q3dm2` is the smallest stock map with a `func_door`. Door `*1` is 24 verts. Shifting it 64 units changed 56979 framebuffer bytes, with 45312 door pixels in view.
+
+A live `+devmap q3dm2` with `+set cl_renderer unreal` loaded that world, that door, and `models/players/uriel/lower.md3` plus `upper.md3`, and held one connection to the viewer. The default head is `sarge`, and the spike converts only the first player family, so the head mesh is not sent.
+
+```
+build-spike\Release\ue_spike_view.exe
+build-spike\Release\ioquake3.exe +set fs_basepath "D:\SteamLibrary\steamapps\common\Quake 3 Arena" +set cl_renderer unreal +set sv_pure 0 +set s_initsound 0 +devmap q3dm2
+```
+
+`ue_spike_view --selftest maps/q3dm1.bsp` checks the world. The same command on `q3dm2.bsp` checks the door. The viewer raster is software and will hitch the game while it fills the frame.
+
 Rough total for a faithful visual host of stock Arena, converted meshes, Lumen, old HUD: on the order of 8 to 12 person-months of engineering and technical art, plus 2 to 4 person-months of environment cleanup. A true model remaster is additional character art, not additional engine work.
 
 ## Risks

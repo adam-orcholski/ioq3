@@ -1,0 +1,43 @@
+/*
+===========================================================================
+Read a Quake III BSP or MD3 into the spike mesh struct.
+
+BSP draw indexes are local to each surface. Patches are tessellated at a
+fixed level so the picture is stable from frame to frame. Inline brush
+vertices stay in the space the file stored them in. The entity origin sent
+later is the same offset the Quake renderer adds.
+===========================================================================
+*/
+#ifndef UE_MESH_H
+#define UE_MESH_H
+
+#include "ue_proto.h"
+
+#define UE_PATCH_LEVEL	4
+
+typedef struct ueMd3Tag_s {
+	char	name[UE_NAME_MAX];
+	float	origin[3];
+	float	axis[9];
+} ueMd3Tag_t;
+
+typedef struct ueMd3Pose_s {
+	int		numFrames;
+	int		numTags;
+	ueMd3Tag_t	*tags;		/* frame-major, numTags each */
+	float		mins[3];
+	float		maxs[3];
+} ueMd3Pose_t;
+
+/* err receives a short reason on failure. */
+int UE_LoadBspMeshes( const unsigned char *data, int size, ueMesh_t *world, ueMesh_t *door, char *doorName, int doorNameLen, char **entityString, char *err, int errLen );
+
+int UE_LoadMd3( const unsigned char *data, int size, const char *name, ueMesh_t *mesh, ueMd3Pose_t *pose, char *err, int errLen );
+
+void UE_FreePose( ueMd3Pose_t *pose );
+
+/* 1 when name is one part of the first player model the spike converts. */
+int UE_AcceptPlayerModel( const char *name );
+void UE_ResetPlayerFilter( void );
+
+#endif
