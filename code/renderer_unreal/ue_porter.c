@@ -12,7 +12,8 @@ Export writes one glTF plus a shader manifest. Positions are meters in
 the space Unreal Interchange turns into the live picture's centimeters.
 Families and texture paths come from scripts/*.shader. Opaque sections
 are mesh modelN. Every other family is modelN_blend, so a later import
-can enable Nanite on the opaque mesh only. Pictures are not copied.
+can enable Nanite on the opaque mesh only. Each of those meshes has one
+primitive per texture. The albedo image is written next to the glTF.
 The mesh is retail geometry and stays out of the repository.
 q3map2 is not invoked.
 ===========================================================================
@@ -25,6 +26,7 @@ q3map2 is not invoked.
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <direct.h>
 
 #include "ue_mesh.h"
 #include "../qcommon/q_shared.h"
@@ -535,6 +537,23 @@ typedef struct expMesh_s {
 	int	blendOff;
 	int	blendCount;
 } expMesh_t;
+
+#define PORTER_MAX_SLOTS 2048
+
+typedef struct expSlot_s {
+	int	mesh;
+	int	opaque;
+	char	texture[96];
+	char	uri[160];
+	int	posOff;
+	int	nrmOff;
+	int	uvOff;
+	int	idxOff;
+	int	verts;
+	int	idxCount;
+	float	pmin[3];
+	float	pmax[3];
+} expSlot_t;
 
 typedef struct expModel_s {
 	int	index;
@@ -1065,209 +1084,796 @@ static int PorterPrimIsOpaque( const expPrim_t *prim ) {
 	return strcmp( prim->family, "opaque" ) == 0;
 }
 
-static int PorterFamilyPrims( const expMesh_t *mesh, const expPrim_t *prims, int wantOpaque ) {
-	int p;
+/* One glTF primitive per texture. Vertices are compacted so Interchange does not copy the whole model into every section. */
+static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int numMeshes, const expPrim_t *prims, expSlot_t *slots, int maxSlots, int *outCount ) {
+	int mi;
+	int part;
+	*outCount = 0;
+	for ( mi = 0; mi < numMeshes; mi++ ) {
+		for ( part = 0; part < 2; part++ ) {
+			int wantOpaque = part == 0;
+			int begin = *outCount;
+			int p;
+			int s;
+			for ( p = 0; p < meshes[mi].primCount; p++ ) {
+				const expPrim_t *prim = &prims[meshes[mi].prim0 + p];
+				const char *tex = prim->texture[0] ? prim->texture : "(none)";
+				int found = 0;
+				if ( wantOpaque ? !PorterPrimIsOpaque( prim ) : PorterPrimIsOpaque( prim ) ) {
+					continue;
+				}
+				for ( s = begin; s < *outCount; s++ ) {
+					if ( strcmp( slots[s].texture, tex ) == 0 ) {
+						found = 1;
+						break;
+					}
+				}
+				if ( found ) {
+					continue;
+				}
+				if ( *outCount >= maxSlots ) {
+					fprintf( stderr, "too many texture slots\n" );
+					return 0;
+				}
+				memset( &slots[*outCount], 0, sizeof( slots[*outCount] ) );
+				slots[*outCount].mesh = mi;
+				slots[*outCount].opaque = wantOpaque;
+				Q_strncpyz( slots[*outCount].texture, tex, sizeof( slots[*outCount].texture ) );
+				( *outCount )++;
+			}
+			for ( s = begin; s < *outCount; s++ ) {
+				expSlot_t *slot = &slots[s];
+				int verts = meshes[mi].verts;
+				int *remap;
+				int used = 0;
+				int total = 0;
+				int v;
+				float *pos;
+				float *nrm;
+				float *uv;
+				unsigned *idx;
+				const unsigned char *posSrc;
+				const unsigned char *nrmSrc;
+				const unsigned char *uvSrc;
+				remap = (int *)malloc( (size_t)( verts > 0 ? verts : 1 ) * sizeof( int ) );
+				if ( !remap ) {
+					fprintf( stderr, "out of memory\n" );
+					return 0;
+				}
+				for ( v = 0; v < verts; v++ ) {
+					remap[v] = -1;
+				}
+				for ( p = 0; p < meshes[mi].primCount; p++ ) {
+					const expPrim_t *prim = &prims[meshes[mi].prim0 + p];
+					int t;
+					if ( ( wantOpaque ? !PorterPrimIsOpaque( prim ) : PorterPrimIsOpaque( prim ) ) || strcmp( prim->texture[0] ? prim->texture : "(none)", slot->texture ) != 0 ) {
+						continue;
+					}
+					total += prim->idxCount;
+					for ( t = 0; t < prim->idxCount; t++ ) {
+						unsigned id;
+						memcpy( &id, bin->data + prim->idxOff + t * (int)sizeof( unsigned ), sizeof( id ) );
+						if ( id >= (unsigned)verts ) {
+							free( remap );
+							fprintf( stderr, "texture slot index is out of range\n" );
+							return 0;
+						}
+						if ( remap[id] < 0 ) {
+							remap[id] = used++;
+						}
+					}
+				}
+				if ( used <= 0 || total <= 0 ) {
+					free( remap );
+					memmove( &slots[s], &slots[s + 1], (size_t)( *outCount - s - 1 ) * sizeof( *slots ) );
+					( *outCount )--;
+					s--;
+					continue;
+				}
+				pos = (float *)malloc( (size_t)used * 3 * sizeof( float ) );
+				nrm = (float *)malloc( (size_t)used * 3 * sizeof( float ) );
+				uv = (float *)malloc( (size_t)used * 2 * sizeof( float ) );
+				idx = (unsigned *)malloc( (size_t)total * sizeof( unsigned ) );
+				if ( !pos || !nrm || !uv || !idx ) {
+					free( pos );
+					free( nrm );
+					free( uv );
+					free( idx );
+					free( remap );
+					fprintf( stderr, "out of memory\n" );
+					return 0;
+				}
+				posSrc = bin->data + meshes[mi].posOff;
+				nrmSrc = bin->data + meshes[mi].nrmOff;
+				uvSrc = bin->data + meshes[mi].uvOff;
+				slot->pmin[0] = slot->pmin[1] = slot->pmin[2] = 1e30f;
+				slot->pmax[0] = slot->pmax[1] = slot->pmax[2] = -1e30f;
+				for ( v = 0; v < verts; v++ ) {
+					int dst;
+					int a;
+					if ( remap[v] < 0 ) {
+						continue;
+					}
+					dst = remap[v];
+					memcpy( pos + dst * 3, posSrc + v * 12, 12 );
+					memcpy( nrm + dst * 3, nrmSrc + v * 12, 12 );
+					memcpy( uv + dst * 2, uvSrc + v * 8, 8 );
+					for ( a = 0; a < 3; a++ ) {
+						if ( pos[dst * 3 + a] < slot->pmin[a] ) {
+							slot->pmin[a] = pos[dst * 3 + a];
+						}
+						if ( pos[dst * 3 + a] > slot->pmax[a] ) {
+							slot->pmax[a] = pos[dst * 3 + a];
+						}
+					}
+				}
+				total = 0;
+				for ( p = 0; p < meshes[mi].primCount; p++ ) {
+					const expPrim_t *prim = &prims[meshes[mi].prim0 + p];
+					int t;
+					if ( ( wantOpaque ? !PorterPrimIsOpaque( prim ) : PorterPrimIsOpaque( prim ) ) || strcmp( prim->texture[0] ? prim->texture : "(none)", slot->texture ) != 0 ) {
+						continue;
+					}
+					for ( t = 0; t < prim->idxCount; t++ ) {
+						unsigned id;
+						memcpy( &id, bin->data + prim->idxOff + t * (int)sizeof( unsigned ), sizeof( id ) );
+						idx[total++] = (unsigned)remap[id];
+					}
+				}
+				slot->verts = used;
+				slot->idxCount = total;
+				slot->posOff = PorterBlobAdd( bin, pos, used * 12 );
+				slot->nrmOff = PorterBlobAdd( bin, nrm, used * 12 );
+				slot->uvOff = PorterBlobAdd( bin, uv, used * 8 );
+				slot->idxOff = PorterBlobAdd( bin, idx, total * (int)sizeof( unsigned ) );
+				free( pos );
+				free( nrm );
+				free( uv );
+				free( idx );
+				free( remap );
+				if ( slot->posOff < 0 || slot->nrmOff < 0 || slot->uvOff < 0 || slot->idxOff < 0 ) {
+					fprintf( stderr, "out of memory\n" );
+					return 0;
+				}
+			}
+		}
+	}
+	return 1;
+}
+
+static int PorterEnsureParent( const char *filePath ) {
+	char buf[520];
+	int i;
+	int n = (int)strlen( filePath );
+	if ( n <= 0 || n >= (int)sizeof( buf ) ) {
+		return 0;
+	}
+	memcpy( buf, filePath, (size_t)n + 1 );
+	for ( i = 1; i < n; i++ ) {
+		if ( buf[i] == '/' || buf[i] == '\\' ) {
+			buf[i] = '\0';
+			_mkdir( buf );
+			buf[i] = '\\';
+		}
+	}
+	return 1;
+}
+
+/* Shader scripts name a .tga that pak0 often stores as .jpg. Try the named file, then the other picture suffixes. */
+static int PorterLoadTexture( FILE *fp, const char *texture, porterMap_t *out ) {
+	char base[PORTER_NAME];
+	char stem[PORTER_NAME];
+	char want[PORTER_NAME];
+	char err[80];
+	int skins = 0;
 	int n = 0;
-	for ( p = 0; p < mesh->primCount; p++ ) {
-		int opaque = PorterPrimIsOpaque( &prims[mesh->prim0 + p] );
-		if ( wantOpaque ? opaque : !opaque ) {
+	int i;
+	static const char *exts[] = { ".tga", ".jpg", ".jpeg", ".png" };
+	if ( !texture || !texture[0] || !strcmp( texture, "(none)" ) ) {
+		return 0;
+	}
+	for ( ; texture[n] && n < PORTER_NAME - 1; n++ ) {
+		char c = texture[n] == '\\' ? '/' : texture[n];
+		base[n] = (char)tolower( (unsigned char)c );
+	}
+	base[n] = '\0';
+	Q_strncpyz( stem, base, sizeof( stem ) );
+	if ( PorterEnds( base, ".tga" ) || PorterEnds( base, ".jpg" ) || PorterEnds( base, ".jpeg" ) || PorterEnds( base, ".png" ) ) {
+		char *dot = strrchr( stem, '.' );
+		if ( dot ) {
+			*dot = '\0';
+		}
+		skins = 0;
+		if ( ReadNamed( fp, base, NULL, out, NULL, 0, &skins, err, (int)sizeof( err ) ) ) {
+			return 1;
+		}
+	}
+	n = (int)strlen( stem );
+	for ( i = 0; i < 4; i++ ) {
+		if ( n + (int)strlen( exts[i] ) >= PORTER_NAME ) {
+			continue;
+		}
+		snprintf( want, sizeof( want ), "%s%s", stem, exts[i] );
+		if ( strcmp( want, base ) == 0 ) {
+			continue;
+		}
+		skins = 0;
+		if ( ReadNamed( fp, want, NULL, out, NULL, 0, &skins, err, (int)sizeof( err ) ) ) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static uint32_t PorterCrc32( const unsigned char *data, int len ) {
+	uint32_t crc = 0xffffffffu;
+	int i;
+	for ( i = 0; i < len; i++ ) {
+		int bit;
+		crc ^= data[i];
+		for ( bit = 0; bit < 8; bit++ ) {
+			uint32_t mask = (uint32_t)-(int)( crc & 1u );
+			crc = ( crc >> 1 ) ^ ( 0xedb88320u & mask );
+		}
+	}
+	return crc ^ 0xffffffffu;
+}
+
+static int PorterPngChunk( FILE *out, const char type[4], const unsigned char *data, int len ) {
+	unsigned char lenb[4];
+	unsigned char crcb[4];
+	unsigned char *buf;
+	uint32_t crc;
+	int ok;
+	buf = (unsigned char *)malloc( (size_t)len + 4 );
+	if ( !buf ) {
+		return 0;
+	}
+	lenb[0] = (unsigned char)( ( len >> 24 ) & 255 );
+	lenb[1] = (unsigned char)( ( len >> 16 ) & 255 );
+	lenb[2] = (unsigned char)( ( len >> 8 ) & 255 );
+	lenb[3] = (unsigned char)( len & 255 );
+	memcpy( buf, type, 4 );
+	if ( len > 0 ) {
+		memcpy( buf + 4, data, (size_t)len );
+	}
+	crc = PorterCrc32( buf, len + 4 );
+	crcb[0] = (unsigned char)( ( crc >> 24 ) & 255 );
+	crcb[1] = (unsigned char)( ( crc >> 16 ) & 255 );
+	crcb[2] = (unsigned char)( ( crc >> 8 ) & 255 );
+	crcb[3] = (unsigned char)( crc & 255 );
+	ok = fwrite( lenb, 1, 4, out ) == 4 && fwrite( buf, 1, (size_t)len + 4, out ) == (size_t)len + 4 && fwrite( crcb, 1, 4, out ) == 4;
+	free( buf );
+	return ok;
+}
+
+/* glTF images are PNG or JPEG. Store the pixels uncompressed inside a zlib wrapper. */
+static int PorterWritePng( const char *path, const unsigned char *rgba, int w, int h ) {
+	static const unsigned char sig[8] = { 137, 80, 78, 71, 13, 10, 26, 10 };
+	unsigned char ihdr[13];
+	unsigned char *rows = NULL;
+	unsigned char *z = NULL;
+	int stride = w * 4;
+	int rawLen = h * ( stride + 1 );
+	int zLen = 0;
+	int y;
+	int src;
+	int dst;
+	int blocks;
+	uint32_t a = 1;
+	uint32_t b = 0;
+	FILE *out;
+	int ok = 0;
+	if ( w <= 0 || h <= 0 ) {
+		return 0;
+	}
+	rows = (unsigned char *)malloc( (size_t)rawLen );
+	if ( !rows ) {
+		return 0;
+	}
+	for ( y = 0; y < h; y++ ) {
+		rows[y * ( stride + 1 )] = 0;
+		memcpy( rows + y * ( stride + 1 ) + 1, rgba + (size_t)y * stride, (size_t)stride );
+	}
+	blocks = rawLen == 0 ? 1 : ( rawLen + 65534 ) / 65535;
+	z = (unsigned char *)malloc( (size_t)( 2 + blocks * 5 + rawLen + 4 ) );
+	if ( !z ) {
+		free( rows );
+		return 0;
+	}
+	z[0] = 0x78;
+	z[1] = 0x01;
+	dst = 2;
+	src = 0;
+	if ( rawLen == 0 ) {
+		z[dst++] = 1;
+		z[dst++] = 0;
+		z[dst++] = 0;
+		z[dst++] = 0xff;
+		z[dst++] = 0xff;
+	}
+	while ( src < rawLen ) {
+		int n = rawLen - src;
+		int final;
+		if ( n > 65535 ) {
+			n = 65535;
+		}
+		final = src + n >= rawLen;
+		z[dst++] = (unsigned char)( final ? 1 : 0 );
+		z[dst++] = (unsigned char)( n & 255 );
+		z[dst++] = (unsigned char)( ( n >> 8 ) & 255 );
+		z[dst++] = (unsigned char)( ( ~n ) & 255 );
+		z[dst++] = (unsigned char)( ( ( ~n ) >> 8 ) & 255 );
+		memcpy( z + dst, rows + src, (size_t)n );
+		dst += n;
+		src += n;
+	}
+	for ( src = 0; src < rawLen; src++ ) {
+		a += rows[src];
+		if ( a >= 65521 ) {
+			a -= 65521;
+		}
+		b += a;
+		b %= 65521;
+	}
+	z[dst++] = (unsigned char)( ( b >> 8 ) & 255 );
+	z[dst++] = (unsigned char)( b & 255 );
+	z[dst++] = (unsigned char)( ( a >> 8 ) & 255 );
+	z[dst++] = (unsigned char)( a & 255 );
+	zLen = dst;
+	ihdr[0] = (unsigned char)( ( w >> 24 ) & 255 );
+	ihdr[1] = (unsigned char)( ( w >> 16 ) & 255 );
+	ihdr[2] = (unsigned char)( ( w >> 8 ) & 255 );
+	ihdr[3] = (unsigned char)( w & 255 );
+	ihdr[4] = (unsigned char)( ( h >> 24 ) & 255 );
+	ihdr[5] = (unsigned char)( ( h >> 16 ) & 255 );
+	ihdr[6] = (unsigned char)( ( h >> 8 ) & 255 );
+	ihdr[7] = (unsigned char)( h & 255 );
+	ihdr[8] = 8;
+	ihdr[9] = 6;
+	ihdr[10] = 0;
+	ihdr[11] = 0;
+	ihdr[12] = 0;
+	out = fopen( path, "wb" );
+	if ( out ) {
+		ok = fwrite( sig, 1, 8, out ) == 8 && PorterPngChunk( out, "IHDR", ihdr, 13 ) && PorterPngChunk( out, "IDAT", z, zLen ) && PorterPngChunk( out, "IEND", NULL, 0 );
+		fclose( out );
+	}
+	free( rows );
+	free( z );
+	return ok;
+}
+
+static void PorterPutPixel( unsigned char *rgba, int index, const unsigned char *bgr, int pixelBytes ) {
+	rgba[index * 4] = bgr[2];
+	rgba[index * 4 + 1] = bgr[1];
+	rgba[index * 4 + 2] = bgr[0];
+	rgba[index * 4 + 3] = pixelBytes == 4 ? bgr[3] : 255;
+}
+
+/* Uncompressed and RLE truecolor. Row 0 of the result is the top. */
+static unsigned char *PorterDecodeTga( const unsigned char *raw, int size, int *outW, int *outH ) {
+	int idLen;
+	int type;
+	int bpp;
+	int desc;
+	int width;
+	int height;
+	int pixelBytes;
+	int top;
+	int total;
+	int written = 0;
+	const unsigned char *p;
+	const unsigned char *end;
+	unsigned char *rgba;
+	if ( size < 18 || raw[1] != 0 ) {
+		return NULL;
+	}
+	idLen = raw[0];
+	type = raw[2];
+	if ( type != 2 && type != 10 ) {
+		return NULL;
+	}
+	width = raw[12] | ( raw[13] << 8 );
+	height = raw[14] | ( raw[15] << 8 );
+	bpp = raw[16];
+	desc = raw[17];
+	if ( ( desc & 0x10 ) || width <= 0 || height <= 0 || width > 4096 || height > 4096 ) {
+		return NULL;
+	}
+	if ( bpp != 24 && bpp != 32 ) {
+		return NULL;
+	}
+	pixelBytes = bpp / 8;
+	if ( 18 + idLen > size ) {
+		return NULL;
+	}
+	p = raw + 18 + idLen;
+	end = raw + size;
+	total = width * height;
+	rgba = (unsigned char *)malloc( (size_t)total * 4 );
+	if ( !rgba ) {
+		return NULL;
+	}
+	top = ( desc & 0x20 ) != 0;
+	if ( type == 2 ) {
+		if ( end - p < (ptrdiff_t)total * pixelBytes ) {
+			free( rgba );
+			return NULL;
+		}
+	}
+	while ( written < total ) {
+		int run = 1;
+		int repeat = 0;
+		int i;
+		unsigned char pixel[4];
+		if ( type == 10 ) {
+			int header;
+			if ( p >= end ) {
+				free( rgba );
+				return NULL;
+			}
+			header = *p++;
+			run = ( header & 0x7f ) + 1;
+			repeat = ( header & 0x80 ) != 0;
+			if ( written + run > total ) {
+				free( rgba );
+				return NULL;
+			}
+		} else {
+			run = total - written;
+		}
+		if ( repeat ) {
+			if ( end - p < pixelBytes ) {
+				free( rgba );
+				return NULL;
+			}
+			memcpy( pixel, p, (size_t)pixelBytes );
+			p += pixelBytes;
+		}
+		for ( i = 0; i < run; i++ ) {
+			int fileY = written / width;
+			int fileX = written % width;
+			int y = top ? fileY : height - 1 - fileY;
+			if ( !repeat ) {
+				if ( end - p < pixelBytes ) {
+					free( rgba );
+					return NULL;
+				}
+				memcpy( pixel, p, (size_t)pixelBytes );
+				p += pixelBytes;
+			}
+			PorterPutPixel( rgba, y * width + fileX, pixel, pixelBytes );
+			written++;
+		}
+	}
+	*outW = width;
+	*outH = height;
+	return rgba;
+}
+
+/* Copy the pak bytes beside the glTF. A missing file leaves the slot gray and does not fail the export. TGA is rewritten as PNG. */
+static void PorterExtractAlbedo( FILE *fp, const char *outDir, expSlot_t *slots, int nslots, int *ok, int *miss ) {
+	int s;
+	*ok = 0;
+	*miss = 0;
+	for ( s = 0; s < nslots; s++ ) {
+		porterMap_t file;
+		unsigned char *raw;
+		char err[120];
+		char dirPath[520];
+		char full[520];
+		int size = 0;
+		int k;
+		FILE *out;
+		slots[s].uri[0] = '\0';
+		if ( slots[s].verts <= 0 ) {
+			continue;
+		}
+		if ( !PorterLoadTexture( fp, slots[s].texture, &file ) ) {
+			( *miss )++;
+			continue;
+		}
+		raw = Extract( fp, &file, &size, err, (int)sizeof( err ) );
+		if ( !raw ) {
+			( *miss )++;
+			continue;
+		}
+		{
+			char stored[PORTER_NAME];
+			unsigned char *rgba = NULL;
+			int tw = 0;
+			int th = 0;
+			int isTga;
+			Q_strncpyz( stored, file.name, sizeof( stored ) );
+			isTga = PorterEnds( stored, ".tga" );
+			if ( isTga ) {
+				rgba = PorterDecodeTga( raw, size, &tw, &th );
+				free( raw );
+				raw = NULL;
+				if ( !rgba || (int)strlen( stored ) < 4 ) {
+					free( rgba );
+					( *miss )++;
+					continue;
+				}
+				memcpy( stored + strlen( stored ) - 4, ".png", 5 );
+			}
+			PorterJoin( dirPath, (int)sizeof( dirPath ), outDir, "tex" );
+			if ( (int)strlen( dirPath ) + 1 + (int)strlen( stored ) + 1 >= (int)sizeof( full ) ) {
+				free( raw );
+				free( rgba );
+				( *miss )++;
+				continue;
+			}
+			snprintf( full, sizeof( full ), "%s/%s", dirPath, stored );
+			for ( k = 0; full[k]; k++ ) {
+				if ( full[k] == '/' ) {
+					full[k] = '\\';
+				}
+			}
+			PorterEnsureParent( full );
+			if ( isTga ) {
+				if ( !PorterWritePng( full, rgba, tw, th ) ) {
+					free( rgba );
+					( *miss )++;
+					continue;
+				}
+				free( rgba );
+			} else {
+				out = fopen( full, "wb" );
+				if ( !out || fwrite( raw, 1, (size_t)size, out ) != (size_t)size ) {
+					if ( out ) {
+						fclose( out );
+					}
+					free( raw );
+					( *miss )++;
+					continue;
+				}
+				fclose( out );
+				free( raw );
+			}
+			snprintf( slots[s].uri, sizeof( slots[s].uri ), "tex/%s", stored );
+			( *ok )++;
+		}
+	}
+}
+
+/* Nanite refuses a static mesh with more than 64 material sections. */
+#define PORTER_SECTION_LIMIT 64
+
+static int PorterFamilySlotCount( const expSlot_t *slots, const int *matOf, int nslots, int mesh, int opaque ) {
+	int s;
+	int n = 0;
+	for ( s = 0; s < nslots; s++ ) {
+		if ( slots[s].mesh == mesh && slots[s].opaque == opaque && matOf[s] >= 0 ) {
 			n++;
 		}
 	}
 	return n;
 }
 
-/* Position accessor of one source mesh. Normals and UVs follow it, then one index accessor for the opaque primitive and one for the blend primitive when that family has triangles. */
-static int PorterPosAccessor( const expMesh_t *meshes, int meshIndex ) {
+static void PorterMeshName( char *name, int nameLen, int modelIndex, int opaque, int chunk ) {
+	if ( opaque ) {
+		if ( chunk == 0 ) {
+			snprintf( name, nameLen, "model%d", modelIndex );
+		} else {
+			snprintf( name, nameLen, "model%d_%d", modelIndex, chunk + 1 );
+		}
+	} else if ( chunk == 0 ) {
+		snprintf( name, nameLen, "model%d_blend", modelIndex );
+	} else {
+		snprintf( name, nameLen, "model%d_%d_blend", modelIndex, chunk + 1 );
+	}
+}
+
+static int PorterWriteGltf( porterText_t *json, const char *binName, int binBytes, const expMesh_t *meshes, int numMeshes, const expSlot_t *slots, int nslots ) {
 	int i;
-	int acc = 0;
-	for ( i = 0; i < meshIndex; i++ ) {
-		acc += 3;
-		if ( meshes[i].opaqueCount > 0 ) {
-			acc++;
-		}
-		if ( meshes[i].blendCount > 0 ) {
-			acc++;
-		}
-	}
-	return acc;
-}
-
-static int PorterFamilyAccessor( const expMesh_t *meshes, int meshIndex, int wantOpaque ) {
-	int acc = PorterPosAccessor( meshes, meshIndex ) + 3;
-	if ( !wantOpaque && meshes[meshIndex].opaqueCount > 0 ) {
-		acc++;
-	}
-	return acc;
-}
-
-static int PorterSplitCount( const expMesh_t *meshes, int numMeshes, const expPrim_t *prims ) {
-	int i;
-	int n = 0;
-	for ( i = 0; i < numMeshes; i++ ) {
-		if ( PorterFamilyPrims( &meshes[i], prims, 1 ) ) {
-			n++;
-		}
-		if ( PorterFamilyPrims( &meshes[i], prims, 0 ) ) {
-			n++;
-		}
-	}
-	return n;
-}
-
-static int PorterWriteSplitMesh( porterText_t *json, const expMesh_t *meshes, int meshIndex, const expPrim_t *prims, int wantOpaque, int *first ) {
-	const expMesh_t *mesh = &meshes[meshIndex];
-	int posAcc;
-	int idxAcc;
-	char name[96];
-	if ( !PorterFamilyPrims( mesh, prims, wantOpaque ) ) {
-		return 1;
-	}
-	posAcc = PorterPosAccessor( meshes, meshIndex );
-	idxAcc = PorterFamilyAccessor( meshes, meshIndex, wantOpaque );
-	snprintf( name, sizeof( name ), wantOpaque ? "model%d" : "model%d_blend", mesh->modelIndex );
-	if ( !PorterTextAdd( json, *first ? "{" : ", {" ) ) {
-		return 0;
-	}
-	*first = 0;
-	if ( !PorterTextAdd( json, "\"name\": " ) || !PorterJsonString( json, name ) ) {
-		return 0;
-	}
-	if ( !PorterTextAddf( json, ", \"primitives\": [{\"attributes\": {\"POSITION\": %d, \"NORMAL\": %d, \"TEXCOORD_0\": %d}, \"indices\": %d, \"material\": 0, \"extras\": {\"family\": ", posAcc, posAcc + 1, posAcc + 2, idxAcc ) ) {
-		return 0;
-	}
-	if ( !PorterJsonString( json, wantOpaque ? "opaque" : "blend" ) ) {
-		return 0;
-	}
-	/* Shader names for these triangles stay in the sidecar. One primitive keeps Interchange from building hundreds of sections. */
-	return PorterTextAdd( json, "}}]}" );
-}
-
-static int PorterWriteGltf( porterText_t *json, const char *binName, int binBytes, const expMesh_t *meshes, int numMeshes, const expPrim_t *prims ) {
-	int i, view;
-	int outN;
+	int s;
+	int view;
 	int node;
 	int first;
-	outN = PorterSplitCount( meshes, numMeshes, prims );
-	if ( !PorterTextAdd( json, "{\n" ) ) {
-		return 0;
+	int outN = 0;
+	int *matOf = NULL;
+	int *imageOf = NULL;
+	int emitted = 0;
+	int nimg = 0;
+	matOf = (int *)malloc( (size_t)( nslots > 0 ? nslots : 1 ) * sizeof( int ) );
+	imageOf = (int *)malloc( (size_t)( nslots > 0 ? nslots : 1 ) * sizeof( int ) );
+	if ( !matOf || !imageOf ) {
+		goto fail;
 	}
-	if ( !PorterTextAdd( json, "  \"asset\": {\"version\": \"2.0\", \"generator\": \"ioq3 ue_porter\"},\n" ) ) {
-		return 0;
+	for ( s = 0; s < nslots; s++ ) {
+		matOf[s] = slots[s].verts > 0 ? emitted++ : -1;
+		imageOf[s] = -1;
 	}
-	if ( !PorterTextAdd( json, "  \"scene\": 0,\n" ) ) {
-		return 0;
+	for ( s = 0; s < nslots; s++ ) {
+		if ( matOf[s] >= 0 && slots[s].uri[0] ) {
+			imageOf[s] = nimg++;
+		}
 	}
-	if ( !PorterTextAdd( json, "  \"scenes\": [{\"nodes\": [" ) ) {
-		return 0;
+	for ( i = 0; i < numMeshes; i++ ) {
+		int part;
+		for ( part = 0; part < 2; part++ ) {
+			int n = PorterFamilySlotCount( slots, matOf, nslots, i, part == 0 );
+			if ( n > 0 ) {
+				outN += ( n + PORTER_SECTION_LIMIT - 1 ) / PORTER_SECTION_LIMIT;
+			}
+		}
+	}
+	if ( !PorterTextAdd( json, "{\n" ) ||
+		!PorterTextAdd( json, "  \"asset\": {\"version\": \"2.0\", \"generator\": \"ioq3 ue_porter\"},\n" ) ||
+		!PorterTextAdd( json, "  \"scene\": 0,\n" ) ||
+		!PorterTextAdd( json, "  \"scenes\": [{\"nodes\": [" ) ) {
+		goto fail;
 	}
 	for ( i = 0; i < outN; i++ ) {
 		if ( !PorterTextAddf( json, "%s%d", i ? ", " : "", i ) ) {
-			return 0;
+			goto fail;
 		}
 	}
 	if ( !PorterTextAdd( json, "]}],\n  \"nodes\": [" ) ) {
-		return 0;
+		goto fail;
 	}
 	node = 0;
 	for ( i = 0; i < numMeshes; i++ ) {
 		int part;
 		for ( part = 0; part < 2; part++ ) {
-			char name[96];
-			int wantOpaque = part == 0;
-			if ( !PorterFamilyPrims( &meshes[i], prims, wantOpaque ) ) {
-				continue;
+			int n = PorterFamilySlotCount( slots, matOf, nslots, i, part == 0 );
+			int chunks = n > 0 ? ( n + PORTER_SECTION_LIMIT - 1 ) / PORTER_SECTION_LIMIT : 0;
+			int chunk;
+			for ( chunk = 0; chunk < chunks; chunk++ ) {
+				char name[96];
+				PorterMeshName( name, (int)sizeof( name ), meshes[i].modelIndex, part == 0, chunk );
+				if ( !PorterTextAddf( json, "%s{\"name\": ", node ? ", " : "" ) || !PorterJsonString( json, name ) || !PorterTextAddf( json, ", \"mesh\": %d}", node ) ) {
+					goto fail;
+				}
+				node++;
 			}
-			snprintf( name, sizeof( name ), wantOpaque ? "model%d" : "model%d_blend", meshes[i].modelIndex );
-			if ( !PorterTextAddf( json, "%s{\"name\": ", node ? ", " : "" ) ) {
-				return 0;
-			}
-			if ( !PorterJsonString( json, name ) || !PorterTextAddf( json, ", \"mesh\": %d}", node ) ) {
-				return 0;
-			}
-			node++;
 		}
 	}
 	if ( !PorterTextAdd( json, "],\n  \"meshes\": [" ) ) {
-		return 0;
+		goto fail;
 	}
 	first = 1;
 	for ( i = 0; i < numMeshes; i++ ) {
-		if ( !PorterWriteSplitMesh( json, meshes, i, prims, 1, &first ) ) {
-			return 0;
-		}
-		if ( !PorterWriteSplitMesh( json, meshes, i, prims, 0, &first ) ) {
-			return 0;
+		int part;
+		for ( part = 0; part < 2; part++ ) {
+			int n = PorterFamilySlotCount( slots, matOf, nslots, i, part == 0 );
+			int chunks = n > 0 ? ( n + PORTER_SECTION_LIMIT - 1 ) / PORTER_SECTION_LIMIT : 0;
+			int chunk;
+			for ( chunk = 0; chunk < chunks; chunk++ ) {
+				char name[96];
+				int primFirst = 1;
+				int seen = 0;
+				int taken = 0;
+				int skip = chunk * PORTER_SECTION_LIMIT;
+				PorterMeshName( name, (int)sizeof( name ), meshes[i].modelIndex, part == 0, chunk );
+				if ( !PorterTextAdd( json, first ? "{" : ", {" ) || !PorterTextAdd( json, "\"name\": " ) || !PorterJsonString( json, name ) || !PorterTextAdd( json, ", \"primitives\": [" ) ) {
+					goto fail;
+				}
+				first = 0;
+				for ( s = 0; s < nslots; s++ ) {
+					int acc;
+					if ( slots[s].mesh != i || slots[s].opaque != ( part == 0 ) || matOf[s] < 0 ) {
+						continue;
+					}
+					if ( seen++ < skip || taken >= PORTER_SECTION_LIMIT ) {
+						continue;
+					}
+					acc = matOf[s] * 4;
+					if ( !PorterTextAddf( json, "%s{\"attributes\": {\"POSITION\": %d, \"NORMAL\": %d, \"TEXCOORD_0\": %d}, \"indices\": %d, \"material\": %d, \"extras\": {\"family\": ", primFirst ? "" : ", ", acc, acc + 1, acc + 2, acc + 3, matOf[s] ) ) {
+						goto fail;
+					}
+					primFirst = 0;
+					taken++;
+					if ( !PorterJsonString( json, part == 0 ? "opaque" : "blend" ) || !PorterTextAdd( json, ", \"texture\": " ) || !PorterJsonString( json, slots[s].texture ) || !PorterTextAdd( json, "}}" ) ) {
+						goto fail;
+					}
+				}
+				if ( !PorterTextAdd( json, "]}" ) ) {
+					goto fail;
+				}
+			}
 		}
 	}
-	if ( !PorterTextAdd( json, "],\n  \"materials\": [{\"name\": \"flat\", \"doubleSided\": true, \"pbrMetallicRoughness\": {\"baseColorFactor\": [0.55, 0.55, 0.55, 1], \"metallicFactor\": 0, \"roughnessFactor\": 1}}],\n" ) ) {
-		return 0;
+	if ( !PorterTextAdd( json, "],\n  \"materials\": [" ) ) {
+		goto fail;
 	}
-	if ( !PorterTextAdd( json, "  \"accessors\": [" ) ) {
-		return 0;
+	first = 1;
+	for ( s = 0; s < nslots; s++ ) {
+		if ( matOf[s] < 0 ) {
+			continue;
+		}
+		if ( !PorterTextAdd( json, first ? "{" : ", {" ) ) {
+			goto fail;
+		}
+		first = 0;
+		if ( imageOf[s] >= 0 ) {
+			if ( !PorterTextAdd( json, "\"name\": " ) || !PorterJsonString( json, slots[s].texture ) || !PorterTextAddf( json, ", \"doubleSided\": true, \"pbrMetallicRoughness\": {\"baseColorFactor\": [1, 1, 1, 1], \"baseColorTexture\": {\"index\": %d}, \"metallicFactor\": 0, \"roughnessFactor\": 1}, \"emissiveTexture\": {\"index\": %d}, \"emissiveFactor\": [1, 1, 1]}", imageOf[s], imageOf[s] ) ) {
+				goto fail;
+			}
+		} else if ( !PorterTextAdd( json, "\"name\": " ) || !PorterJsonString( json, slots[s].texture ) || !PorterTextAdd( json, ", \"doubleSided\": true, \"pbrMetallicRoughness\": {\"baseColorFactor\": [0.55, 0.55, 0.55, 1], \"metallicFactor\": 0, \"roughnessFactor\": 1}}" ) ) {
+			goto fail;
+		}
+	}
+	if ( !PorterTextAdd( json, "],\n  \"textures\": [" ) ) {
+		goto fail;
+	}
+	first = 1;
+	view = 0;
+	for ( s = 0; s < nslots; s++ ) {
+		if ( imageOf[s] < 0 ) {
+			continue;
+		}
+		if ( !PorterTextAddf( json, "%s{\"source\": %d}", first ? "" : ", ", view ) ) {
+			goto fail;
+		}
+		first = 0;
+		view++;
+	}
+	if ( !PorterTextAdd( json, "],\n  \"images\": [" ) ) {
+		goto fail;
+	}
+	first = 1;
+	for ( s = 0; s < nslots; s++ ) {
+		if ( imageOf[s] < 0 ) {
+			continue;
+		}
+		if ( !PorterTextAdd( json, first ? "{\"uri\": " : ", {\"uri\": " ) || !PorterJsonString( json, slots[s].uri ) || !PorterTextAdd( json, "}" ) ) {
+			goto fail;
+		}
+		first = 0;
+	}
+	if ( !PorterTextAdd( json, "],\n  \"accessors\": [" ) ) {
+		goto fail;
 	}
 	view = 0;
-	for ( i = 0; i < numMeshes; i++ ) {
+	first = 1;
+	for ( s = 0; s < nslots; s++ ) {
+		if ( matOf[s] < 0 ) {
+			continue;
+		}
 		if ( !PorterTextAddf( json, "%s{\"bufferView\": %d, \"componentType\": 5126, \"count\": %d, \"type\": \"VEC3\", \"min\": [%.8g, %.8g, %.8g], \"max\": [%.8g, %.8g, %.8g]}",
-			i ? ", " : "", view, meshes[i].verts, meshes[i].pmin[0], meshes[i].pmin[1], meshes[i].pmin[2], meshes[i].pmax[0], meshes[i].pmax[1], meshes[i].pmax[2] ) ) {
-			return 0;
+			first ? "" : ", ", view, slots[s].verts, slots[s].pmin[0], slots[s].pmin[1], slots[s].pmin[2], slots[s].pmax[0], slots[s].pmax[1], slots[s].pmax[2] ) ) {
+			goto fail;
 		}
+		first = 0;
 		view++;
-		if ( !PorterTextAddf( json, ", {\"bufferView\": %d, \"componentType\": 5126, \"count\": %d, \"type\": \"VEC3\"}", view, meshes[i].verts ) ) {
-			return 0;
+		if ( !PorterTextAddf( json, ", {\"bufferView\": %d, \"componentType\": 5126, \"count\": %d, \"type\": \"VEC3\"}", view, slots[s].verts ) ||
+			!PorterTextAddf( json, ", {\"bufferView\": %d, \"componentType\": 5126, \"count\": %d, \"type\": \"VEC2\"}", view + 1, slots[s].verts ) ||
+			!PorterTextAddf( json, ", {\"bufferView\": %d, \"componentType\": 5125, \"count\": %d, \"type\": \"SCALAR\"}", view + 2, slots[s].idxCount ) ) {
+			goto fail;
 		}
-		view++;
-		if ( !PorterTextAddf( json, ", {\"bufferView\": %d, \"componentType\": 5126, \"count\": %d, \"type\": \"VEC2\"}", view, meshes[i].verts ) ) {
-			return 0;
-		}
-		view++;
-		if ( meshes[i].opaqueCount > 0 ) {
-			if ( !PorterTextAddf( json, ", {\"bufferView\": %d, \"componentType\": 5125, \"count\": %d, \"type\": \"SCALAR\"}", view, meshes[i].opaqueCount ) ) {
-				return 0;
-			}
-			view++;
-		}
-		if ( meshes[i].blendCount > 0 ) {
-			if ( !PorterTextAddf( json, ", {\"bufferView\": %d, \"componentType\": 5125, \"count\": %d, \"type\": \"SCALAR\"}", view, meshes[i].blendCount ) ) {
-				return 0;
-			}
-			view++;
-		}
+		view += 3;
 	}
 	if ( !PorterTextAdd( json, "],\n  \"bufferViews\": [" ) ) {
-		return 0;
+		goto fail;
 	}
-	view = 0;
-	for ( i = 0; i < numMeshes; i++ ) {
-		if ( !PorterTextAddf( json, "%s{\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34962}", view ? ", " : "", meshes[i].posOff, meshes[i].verts * 12 ) ) {
-			return 0;
+	first = 1;
+	for ( s = 0; s < nslots; s++ ) {
+		if ( matOf[s] < 0 ) {
+			continue;
 		}
-		view++;
-		if ( !PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34962}", meshes[i].nrmOff, meshes[i].verts * 12 ) ) {
-			return 0;
+		if ( !PorterTextAddf( json, "%s{\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34962}", first ? "" : ", ", slots[s].posOff, slots[s].verts * 12 ) ) {
+			goto fail;
 		}
-		view++;
-		if ( !PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34962}", meshes[i].uvOff, meshes[i].verts * 8 ) ) {
-			return 0;
-		}
-		view++;
-		if ( meshes[i].opaqueCount > 0 ) {
-			if ( !PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34963}", meshes[i].opaqueOff, meshes[i].opaqueCount * 4 ) ) {
-				return 0;
-			}
-			view++;
-		}
-		if ( meshes[i].blendCount > 0 ) {
-			if ( !PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34963}", meshes[i].blendOff, meshes[i].blendCount * 4 ) ) {
-				return 0;
-			}
-			view++;
+		first = 0;
+		if ( !PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34962}", slots[s].nrmOff, slots[s].verts * 12 ) ||
+			!PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34962}", slots[s].uvOff, slots[s].verts * 8 ) ||
+			!PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34963}", slots[s].idxOff, slots[s].idxCount * 4 ) ) {
+			goto fail;
 		}
 	}
+	free( matOf );
+	free( imageOf );
 	if ( !PorterTextAddf( json, "],\n  \"buffers\": [{\"uri\": \"%s\", \"byteLength\": %d}]\n}\n", binName, binBytes ) ) {
 		return 0;
 	}
 	return 1;
+fail:
+	free( matOf );
+	free( imageOf );
+	return 0;
 }
 
 static const void *PorterLump( const unsigned char *data, int size, lump_t lump, int elem, int *count ) {
@@ -1712,7 +2318,11 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 	int scriptCount = 0;
 	int shaderCount = 0;
 	int shaderCap = 0;
+	int nslots = 0;
+	int albedoOk = 0;
+	int albedoMiss = 0;
 	int rc = 1;
+	expSlot_t *slots = NULL;
 	const porterMap_t *map;
 
 	memset( &bin, 0, sizeof( bin ) );
@@ -1966,7 +2576,14 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 		memcpy( binPath + used, ".bin", 5 );
 		memcpy( manPath + used, ".txt", 5 );
 	}
-	if ( !PorterWriteGltf( &json, binFile, bin.n, drawn, drawnN, prims ) || !json.data ) {
+	slots = (expSlot_t *)calloc( PORTER_MAX_SLOTS, sizeof( *slots ) );
+	if ( !slots || !PorterBuildSlots( &bin, drawn, drawnN, prims, slots, PORTER_MAX_SLOTS, &nslots ) ) {
+		fprintf( stderr, "could not build texture slots\n" );
+		goto done;
+	}
+	PorterExtractAlbedo( fp, outDir, slots, nslots, &albedoOk, &albedoMiss );
+	printf( "albedo images %d missing %d\n", albedoOk, albedoMiss );
+	if ( !PorterWriteGltf( &json, binFile, bin.n, drawn, drawnN, slots, nslots ) || !json.data ) {
 		fprintf( stderr, "could not build the glTF\n" );
 		goto done;
 	}
@@ -2020,12 +2637,13 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 			}
 		}
 		fprintf( out, "pak %s\n", PorterPakBase( pakPath ) );
-		fprintf( out, "textures not assigned\n" );
+		fprintf( out, "albedo images %d missing %d\n", albedoOk, albedoMiss );
 		fprintf( out, "shader scripts %d files, %d definitions, first definition wins\n", scriptCount, shaderCount );
 		fprintf( out, "family comes from surfaceparm sky, skyparms, and blendFunc\n" );
 		fprintf( out, "a surface with no script is opaque and implicit\n" );
 		fprintf( out, "texture is the first map, clampmap, or animMap image\n" );
-		fprintf( out, "pictures are not copied\n" );
+		fprintf( out, "albedo is the first map image, copied beside the glTF, and is not committed\n" );
+		fprintf( out, "tga pictures are written as png\n" );
 		fprintf( out, "positions are glTF meters (qx, qz, -qy) * 0.0254\n" );
 		fprintf( out, "Unreal Interchange maps (gx, gz, gy) * 100 onto the picture (qx, -qy, qz) * 2.54\n" );
 		fprintf( out, "normals are (nx, nz, -ny)\n" );
@@ -2035,13 +2653,17 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 		fprintf( out, "the entity list records lights, misc_model, inline func models, and worldspawn keys\n" );
 		fprintf( out, "model and model2 md3 files are separate glTF files and stay in file space\n" );
 		fprintf( out, "fog brushes are axial bounds in quake units and are not baked into vertices\n" );
-		fprintf( out, "material is flat and double-sided\n" );
+		fprintf( out, "a found picture is base color and emissive\n" );
+		fprintf( out, "a missing picture is flat gray\n" );
+		fprintf( out, "blend meshes use the same albedo and are not additive yet\n" );
 		fprintf( out, "glTF nodes are the models that have triangles\n" );
-		fprintf( out, "opaque sections are one primitive named modelN\n" );
-		fprintf( out, "every other family is one primitive named modelN_blend\n" );
+		fprintf( out, "each mesh has one primitive per texture\n" );
+		fprintf( out, "opaque sections are primitives named modelN\n" );
+		fprintf( out, "every other family is primitives named modelN_blend\n" );
 		fprintf( out, "shader names for those primitives stay in this file\n" );
 		fprintf( out, "a model that is entirely non-opaque is only modelN_blend\n" );
 		fprintf( out, "Nanite belongs on modelN and not on modelN_blend\n" );
+		fprintf( out, "a mesh with more than 64 textures is split, as modelN_2, so Nanite can build\n" );
 		fprintf( out, "do not commit this geometry\n\n" );
 		for ( i = 0; i < numModels; i++ ) {
 			fprintf( out, "model *%d verts %d tris %d\n", models[i].index, models[i].verts, models[i].tris );
@@ -2167,6 +2789,7 @@ done:
 	free( data );
 	free( entities );
 	free( maps );
+	free( slots );
 	if ( fp ) {
 		fclose( fp );
 	}

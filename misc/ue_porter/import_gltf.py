@@ -1,12 +1,14 @@
 # Import one ue_porter glTF into a new level.
 # Opaque meshes are named modelN and get Nanite. modelN_blend stays a
-# normal mesh. An MD3 with morph targets imports as a skeletal mesh and
+# normal mesh. Each of those meshes has one material slot per texture.
+# An MD3 with morph targets imports as a skeletal mesh and
 # stays non-Nanite. Actor scale stays 1. The live picture's startup map
 # is left alone. The glTF path comes from IOQ3_PORTER_GLTF.
 
 import json
 import os
 import re
+import shutil
 import struct
 import sys
 
@@ -77,7 +79,24 @@ def position_count(doc, mesh):
     return total
 
 
+def clear_dest(dest):
+    # Reimport keeps material slots from the previous mesh. Nanite counts those
+    # slots, so a mesh that used to have more sections stays over the 64 limit.
+    # The asset registry can also miss files that are still in the folder, and
+    # Interchange then skips the missing mesh. Remove the folder on disk.
+    rel = dest[len("/Game/"):] if dest.startswith("/Game/") else dest
+    disk = os.path.join(unreal.Paths.project_content_dir(), rel.replace("/", os.sep))
+    if os.path.isdir(disk):
+        shutil.rmtree(disk)
+    registry = unreal.AssetRegistryHelpers.get_asset_registry()
+    registry.scan_paths_synchronous([dest], True)
+    leftover = unreal.EditorAssetLibrary.list_assets(dest, recursive=True, include_folder=False)
+    if leftover:
+        fail("could not clear " + dest)
+
+
 def run_import(gltf, dest):
+    clear_dest(dest)
     disable_import_nanite()
     task = unreal.AssetImportTask()
     task.filename = gltf
@@ -92,11 +111,19 @@ def run_import(gltf, dest):
 def replace_level(level, level_path):
     # new_level trusts the asset registry. A saved umap can be missing from
     # that registry, or still listed after the file is gone. Rescan first.
+    # If the registry missed the file, remove the umap from disk and rescan.
     folder = level_path.rsplit("/", 1)[0]
-    unreal.AssetRegistryHelpers.get_asset_registry().scan_paths_synchronous([folder], True)
+    name = level_path.rsplit("/", 1)[1]
+    registry = unreal.AssetRegistryHelpers.get_asset_registry()
+    registry.scan_paths_synchronous([folder], True)
     if unreal.EditorAssetLibrary.does_asset_exist(level_path):
         if not unreal.EditorAssetLibrary.delete_asset(level_path):
             fail("could not replace " + level_path)
+    content = unreal.Paths.project_content_dir()
+    umap = os.path.join(content, "Porter", name + ".umap")
+    if os.path.isfile(umap):
+        os.remove(umap)
+    registry.scan_paths_synchronous([folder], True)
     if not level.new_level(level_path):
         fail("could not create " + level_path)
 
@@ -251,21 +278,30 @@ def main():
 
     expected = {}
     raw = {}
+    prims = {}
     for mesh in doc.get("meshes", []):
         raw[mesh["name"]] = mesh_tris(doc, mesh)
         expected[mesh["name"]] = solid_tris(doc, blob, mesh)
+        prims[mesh["name"]] = len(mesh.get("primitives", []))
     if "model0" not in expected and "model0_blend" not in expected:
         fail("glTF has no model0 mesh")
+    image_count = len(doc.get("images", []))
 
     run_import(gltf, dest)
 
     paths = unreal.EditorAssetLibrary.list_assets(dest, recursive=True, include_folder=False)
     found = {}
+    texture_count = 0
     for path in paths:
         asset = unreal.EditorAssetLibrary.load_asset(path)
+        if isinstance(asset, unreal.Texture2D):
+            texture_count += 1
+            continue
         if not isinstance(asset, unreal.StaticMesh):
             continue
         found[asset.get_name()] = asset
+    if texture_count != image_count:
+        fail("albedo images " + str(texture_count) + " gltf " + str(image_count))
     missing = [name for name in expected if name not in found]
     if missing:
         fail("import missed " + ", ".join(missing) + " saw " + ", ".join(sorted(found)))
@@ -285,6 +321,9 @@ def main():
             int(mesh.get_num_nanite_triangles())))
         if tris != expected[name]:
             fail(name + " tris " + str(tris) + " solid " + str(expected[name]) + " gltf " + str(raw[name]))
+        slots = mesh.get_editor_property("static_materials")
+        if len(slots) != prims[name]:
+            fail(name + " materials " + str(len(slots)) + " primitives " + str(prims[name]))
         settings = editor.get_nanite_settings(mesh)
         settings.set_editor_property("enabled", not blend)
         editor.set_nanite_settings(mesh, settings, True)
@@ -299,13 +338,14 @@ def main():
             fail(name + " nanite build has no triangles")
         if not unreal.EditorAssetLibrary.save_loaded_asset(mesh):
             fail("could not save " + name)
-        report.append("mesh {0} tris {1} nanite {2} nanite_tris {3}".format(
-            name, tris, 1 if enabled else 0, nanite_tris))
+        report.append("mesh {0} tris {1} nanite {2} nanite_tris {3} materials {4}".format(
+            name, tris, 1 if enabled else 0, nanite_tris, prims[name]))
+    report.append("albedo images {0} materials {1}".format(texture_count, sum(prims.values())))
 
     level = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
     actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)
     replace_level(level, level_path)
-    name_re = re.compile(r"^model(\d+)(_blend)?$")
+    name_re = re.compile(r"^model(\d+)(?:_(\d+))?(_blend)?$")
     for name in sorted(expected):
         match = name_re.match(name)
         if not match:
