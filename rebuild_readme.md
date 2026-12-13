@@ -16,7 +16,7 @@ In the engine install options, leave Android, iOS, consoles, and engine source u
 
 The project file is `misc/ue_spike/Ioq3Spike/Ioq3Spike.uproject` (`EngineAssociation` 5.9). The editor compiles `Ioq3Spike` the first time that file is opened.
 
-Unreal Engine 5.9 is installed at `D:\Unreal Engine\UE_5.9` (`++UE5+Release-5.9-CL-61469031`). `ProceduralMeshComponent` is in that install. The spike project has not been opened or compiled yet. The picture that was checked is `ue_spike_view`.
+Unreal Engine 5.9 is installed at `D:\Unreal Engine\UE_5.9` (`++UE5+Release-5.9-CL-61469031`). `ProceduralMeshComponent` is in that install. `Ioq3Spike` has been compiled with `Ioq3SpikeEditor Win64 Development` and run with `UnrealEditor.exe -game`. The checked picture is that window, with `ue_spike_view` closed.
 
 ### Visual Studio
 
@@ -97,4 +97,4 @@ build-spike\Release\ioquake3.exe +set fs_basepath "D:\SteamLibrary\steamapps\com
 
 The renderer retries the port about once a second, so the listener can start second. The client log should contain `unreal spike: maps/q3dm2.bsp world 27826 verts, door *1 24 verts` and one `unreal spike connected` line.
 
-UE picture: open `misc/ue_spike/Ioq3Spike/Ioq3Spike.uproject` with the 5.9 install at `D:\Unreal Engine\UE_5.9`, let it compile, and press Play. Leave `ue_spike_view` closed. The game mode spawns `ASpikeReceiver`, which binds the same port. Auto exposure is off in `Config/DefaultEngine.ini`. The startup map is `/Engine/Maps/Entry`, and template static meshes in that level are destroyed so they do not cover the Quake geometry.
+UE picture: open `misc/ue_spike/Ioq3Spike/Ioq3Spike.uproject` with the 5.9 install at `D:\Unreal Engine\UE_5.9`, or launch `UnrealEditor.exe` on that file with `-game -windowed`. Leave `ue_spike_view` closed. The game mode spawns `ASpikeReceiver`, which binds the same port. Auto exposure is off. The startup map is `/Engine/Maps/Entry`, and template static meshes in that level are destroyed so they do not cover the Quake geometry. World, door, and player materials are unlit. The world is tinted by face normal so a hall is not one flat color. A checked `q3dm2` run showed the gothic halls, the Uriel meshes, and door `*1` sliding when the player touched it.

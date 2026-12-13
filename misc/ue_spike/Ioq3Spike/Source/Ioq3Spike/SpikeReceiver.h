@@ -5,7 +5,7 @@
 #include "SpikeReceiver.generated.h"
 
 class UCameraComponent;
-class UMaterialInstanceDynamic;
+class UMaterialInterface;
 class UProceduralMeshComponent;
 
 /**
@@ -49,6 +49,7 @@ private:
 	void Consume(const uint8* Data, int32 Len);
 	void BuildMesh(FSpikeMesh& Mesh);
 	void ApplyFrame();
+	void AddFillLight(const FRotator& Rotation);
 	static FVector ConvertPoint(float X, float Y, float Z, float Scale);
 	static FVector ConvertDir(float X, float Y, float Z);
 	FMatrix EntityMatrix(const FSpikeEnt& Ent) const;
@@ -61,13 +62,13 @@ private:
 	TObjectPtr<UCameraComponent> Camera;
 
 	UPROPERTY()
-	TObjectPtr<UMaterialInstanceDynamic> WorldMaterial;
+	TObjectPtr<UMaterialInterface> WorldMaterial;
 
 	UPROPERTY()
-	TObjectPtr<UMaterialInstanceDynamic> DoorMaterial;
+	TObjectPtr<UMaterialInterface> DoorMaterial;
 
 	UPROPERTY()
-	TObjectPtr<UMaterialInstanceDynamic> PlayerMaterial;
+	TObjectPtr<UMaterialInterface> PlayerMaterial;
 
 	TArray<FSpikeMesh> Meshes;
 	TArray<FSpikeEnt> Ents;
@@ -80,5 +81,11 @@ private:
 	class FSocket* ListenSocket = nullptr;
 	class FSocket* ClientSocket = nullptr;
 	TArray<uint8> Inbox;
-	bool bViewTargetSet = false;
+	bool bUnlitPicture = false;
+	bool bLoggedFrame = false;
+	FVector LoggedCamOrigin = FVector::ZeroVector;
+	FVector LoggedDoorOrigin = FVector::ZeroVector;
+	bool bLoggedDoor = false;
+
+	void DropClient();
 };

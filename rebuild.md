@@ -311,7 +311,7 @@ A single showcase map, stopped at phase 3, is a reasonable end if the question i
 
 ## Phase 0 status
 
-The spike is in the tree. `renderer_unreal` is a refexport that publishes the world, one inline model, and one player family on `127.0.0.1:27971`. `ue_spike_view` draws that stream. `misc/ue_spike/Ioq3Spike` is a UE 5.9 project that speaks the same packets. UE 5.9 is installed at `D:\Unreal Engine\UE_5.9`. That project has not been opened or compiled. The picture that was actually checked is the C viewer. Setup details are in `rebuild_readme.md`.
+The spike is in the tree. `renderer_unreal` is a refexport that publishes the world, one inline model, and one player family on `127.0.0.1:27971`. `ue_spike_view` draws that stream. `misc/ue_spike/Ioq3Spike` is a UE 5.9 project that speaks the same packets. It compiles against the install at `D:\Unreal Engine\UE_5.9` and has been run with `-game`. The picture materials are unlit. A lit material with auto exposure off drew black, and one flat gray hid every wall edge, so the world color follows the face normal. A live `q3dm2` view in that window shows the BSP halls, Uriel's lower and upper meshes, and door `*1`. Touching the door moved its origin from 0 to about 140 cm along X. Setup details are in `rebuild_readme.md`.
 
 Retail `q3dm1` has no inline brush models, so it cannot show a moving door. Its world still loads: 18736 verts, 16619 triangles, and a downward view lit 333611 of 518400 pixels. `q3dm2` is the smallest stock map with a `func_door`. Door `*1` is 24 verts. Shifting it 64 units changed 56979 framebuffer bytes, with 45312 door pixels in view.
 

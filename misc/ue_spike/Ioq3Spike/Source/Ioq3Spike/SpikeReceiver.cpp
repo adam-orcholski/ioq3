@@ -1,9 +1,14 @@
 #include "SpikeReceiver.h"
 
 #include "Camera/CameraComponent.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Engine/DirectionalLight.h"
 #include "Engine/StaticMeshActor.h"
 #include "EngineUtils.h"
+#include "GameFramework/PlayerController.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
 #include "Sockets.h"
@@ -17,6 +22,39 @@ namespace
 	constexpr uint32 MsgMesh = 2;
 	constexpr uint32 MsgFrame = 3;
 	constexpr int32 NameMax = 64;
+
+	void FinishUnlit(UMaterial* Material, UMaterialExpression* Emissive)
+	{
+		Material->MaterialDomain = MD_Surface;
+		Material->BlendMode = BLEND_Opaque;
+		Material->SetShadingModel(MSM_Unlit);
+		Material->TwoSided = true;
+		Emissive->Material = Material;
+		Material->GetExpressionCollection().AddExpression(Emissive);
+		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
+		{
+			EditorData->EmissiveColor.Connect(0, Emissive);
+		}
+		Material->UpdateCachedExpressionData();
+		Material->ForceRecompileForRendering();
+	}
+
+	UMaterial* MakeUnlitColor(UObject* Outer, const FName Name, const FLinearColor Color)
+	{
+		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
+		UMaterialExpressionConstant3Vector* Constant = NewObject<UMaterialExpressionConstant3Vector>(Material);
+		Constant->Constant = Color;
+		FinishUnlit(Material, Constant);
+		return Material;
+	}
+
+	UMaterial* MakeUnlitVertexColor(UObject* Outer, const FName Name)
+	{
+		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
+		UMaterialExpressionVertexColor* VertexColor = NewObject<UMaterialExpressionVertexColor>(Material);
+		FinishUnlit(Material, VertexColor);
+		return Material;
+	}
 }
 
 ASpikeReceiver::ASpikeReceiver()
@@ -27,6 +65,8 @@ ASpikeReceiver::ASpikeReceiver()
 	Camera = CreateDefaultSubobject<UCameraComponent>(TEXT("Camera"));
 	Camera->SetupAttachment(Root);
 	Camera->SetFieldOfView(90.f);
+	Camera->bUsePawnControlRotation = false;
+	bFindCameraComponentWhenViewTarget = true;
 }
 
 bool ASpikeReceiver::Listen()
@@ -58,29 +98,88 @@ bool ASpikeReceiver::Listen()
 	return true;
 }
 
+void ASpikeReceiver::AddFillLight(const FRotator& Rotation)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	ADirectionalLight* Light = World->SpawnActor<ADirectionalLight>(FVector::ZeroVector, Rotation);
+	if (!Light)
+	{
+		return;
+	}
+	if (ULightComponent* Bulb = Light->GetLightComponent())
+	{
+		Bulb->SetMobility(EComponentMobility::Movable);
+		Bulb->SetIntensity(30.f);
+		Bulb->SetCastShadows(false);
+	}
+}
+
 void ASpikeReceiver::BeginPlay()
 {
 	Super::BeginPlay();
 
-	UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
-	if (!Base)
+	if (Camera)
 	{
-		Base = UMaterial::GetDefaultMaterial(MD_Surface);
+		Camera->SetUsingAbsoluteLocation(true);
+		Camera->SetUsingAbsoluteRotation(true);
+		Camera->PostProcessBlendWeight = 1.f;
+		Camera->PostProcessSettings.bOverride_AutoExposureMethod = true;
+		Camera->PostProcessSettings.AutoExposureMethod = EAutoExposureMethod::AEM_Manual;
+		Camera->PostProcessSettings.bOverride_AutoExposureBias = true;
+		Camera->PostProcessSettings.AutoExposureBias = 0.f;
+		Camera->PostProcessSettings.bOverride_AutoExposureApplyPhysicalCameraExposure = true;
+		Camera->PostProcessSettings.AutoExposureApplyPhysicalCameraExposure = false;
 	}
-	WorldMaterial = UMaterialInstanceDynamic::Create(Base, this);
-	DoorMaterial = UMaterialInstanceDynamic::Create(Base, this);
-	PlayerMaterial = UMaterialInstanceDynamic::Create(Base, this);
-	if (WorldMaterial)
+
+	/* Lit materials stay black here: auto exposure is off and the Entry map's
+	   lights do not reach the converted Quake geometry. */
+	/* Vertex color, not one flat gray. Same-color walls hide every edge, so the
+	   world tint follows the face normal and the room shape stays readable. */
+	WorldMaterial = MakeUnlitVertexColor(this, TEXT("SpikeWorld"));
+	DoorMaterial = MakeUnlitColor(this, TEXT("SpikeDoor"), FLinearColor(0.88f, 0.25f, 0.25f));
+	PlayerMaterial = MakeUnlitColor(this, TEXT("SpikePlayer"), FLinearColor(0.19f, 0.75f, 0.38f));
+	bUnlitPicture = WorldMaterial && DoorMaterial && PlayerMaterial
+		&& WorldMaterial->GetMaterial() && WorldMaterial->GetMaterial()->GetShadingModels().HasShadingModel(MSM_Unlit);
+	if (bUnlitPicture)
 	{
-		WorldMaterial->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.78f, 0.78f, 0.82f));
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: unlit picture materials"));
 	}
-	if (DoorMaterial)
+	else
 	{
-		DoorMaterial->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.88f, 0.25f, 0.25f));
-	}
-	if (PlayerMaterial)
-	{
-		PlayerMaterial->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.19f, 0.75f, 0.38f));
+		UE_LOG(LogTemp, Warning, TEXT("ioq3 spike: unlit material failed, using lit fallback"));
+		UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+		if (!Base)
+		{
+			Base = UMaterial::GetDefaultMaterial(MD_Surface);
+		}
+		UMaterialInstanceDynamic* WorldMid = UMaterialInstanceDynamic::Create(Base, this);
+		UMaterialInstanceDynamic* DoorMid = UMaterialInstanceDynamic::Create(Base, this);
+		UMaterialInstanceDynamic* PlayerMid = UMaterialInstanceDynamic::Create(Base, this);
+		if (WorldMid)
+		{
+			WorldMid->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.78f, 0.78f, 0.82f));
+		}
+		if (DoorMid)
+		{
+			DoorMid->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.88f, 0.25f, 0.25f));
+		}
+		if (PlayerMid)
+		{
+			PlayerMid->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.19f, 0.75f, 0.38f));
+		}
+		WorldMaterial = WorldMid;
+		DoorMaterial = DoorMid;
+		PlayerMaterial = PlayerMid;
+		AddFillLight(FRotator(0.f, 0.f, 0.f));
+		AddFillLight(FRotator(0.f, 180.f, 0.f));
+		AddFillLight(FRotator(0.f, 90.f, 0.f));
+		AddFillLight(FRotator(0.f, -90.f, 0.f));
+		AddFillLight(FRotator(-90.f, 0.f, 0.f));
+		AddFillLight(FRotator(90.f, 0.f, 0.f));
 	}
 
 	if (UWorld* World = GetWorld())
@@ -175,6 +274,28 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 	}
 	TArray<FProcMeshTangent> Tangents;
 	TArray<FLinearColor> Colors;
+	Colors.Reserve(Mesh.Vertices.Num());
+	const bool bDoor = Mesh.Name.StartsWith(TEXT("*")) && Mesh.Name != TEXT("*0");
+	const bool bPlayer = Mesh.Name.Contains(TEXT("players"));
+	for (int32 i = 0; i < Mesh.Vertices.Num(); i++)
+	{
+		if (bDoor)
+		{
+			Colors.Add(FLinearColor(0.88f, 0.25f, 0.25f));
+		}
+		else if (bPlayer)
+		{
+			Colors.Add(FLinearColor(0.19f, 0.75f, 0.38f));
+		}
+		else
+		{
+			const FVector N = Mesh.Normals.IsValidIndex(i) ? Mesh.Normals[i].GetSafeNormal() : FVector::UpVector;
+			Colors.Add(FLinearColor(
+				0.22f + 0.70f * FMath::Abs((float)N.X),
+				0.22f + 0.70f * FMath::Abs((float)N.Y),
+				0.22f + 0.70f * FMath::Abs((float)N.Z)));
+		}
+	}
 	UMaterialInterface* Mat = WorldMaterial;
 	if (Mesh.Name.StartsWith(TEXT("*")) && Mesh.Name != TEXT("*0"))
 	{
@@ -280,10 +401,15 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 			Slot->Indices.Add(A);
 			Slot->Indices.Add(B);
 			Slot->Indices.Add(C);
-			/* Both windings. The Y flip changes facing, and this spike does not cull. */
-			Slot->Indices.Add(A);
-			Slot->Indices.Add(C);
-			Slot->Indices.Add(B);
+			/* The Y flip reverses facing. A one-sided material needs both windings.
+			   The unlit picture material is two-sided, so one winding is enough
+			   and the two copies would z-fight. */
+			if (!bUnlitPicture)
+			{
+				Slot->Indices.Add(A);
+				Slot->Indices.Add(C);
+				Slot->Indices.Add(B);
+			}
 		}
 		if (Ok)
 		{
@@ -387,20 +513,57 @@ void ASpikeReceiver::ApplyFrame()
 		Mesh.Component->SetVisibility(true);
 		Mesh.Component->SetWorldTransform(FTransform(EntityMatrix(*Found)));
 	}
+	const FRotator ViewRotation = FRotationMatrix::MakeFromXZ(CamForward, CamUp).Rotator();
 	if (Camera)
 	{
 		Camera->SetWorldLocation(CamOrigin);
-		Camera->SetWorldRotation(FRotationMatrix::MakeFromXZ(CamForward, CamUp).Rotator());
+		Camera->SetWorldRotation(ViewRotation);
 		Camera->SetFieldOfView(FovX);
 	}
-	if (!bViewTargetSet)
+	if (APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr)
 	{
-		if (APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr)
+		PC->bAutoManageActiveCameraTarget = false;
+		if (PC->GetViewTarget() != this)
 		{
 			PC->SetViewTarget(this);
-			bViewTargetSet = true;
 		}
 	}
+	if (!bLoggedFrame || !LoggedCamOrigin.Equals(CamOrigin, 32.f))
+	{
+		const AActor* ViewTarget = nullptr;
+		if (const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr)
+		{
+			ViewTarget = PC->GetViewTarget();
+		}
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: frame cam %s fwd %s fov %.1f ents %d view %s"),
+			*CamOrigin.ToString(), *CamForward.ToString(), FovX, Ents.Num(),
+			ViewTarget == this ? TEXT("receiver") : TEXT("other"));
+		LoggedCamOrigin = CamOrigin;
+		bLoggedFrame = true;
+	}
+	for (const FSpikeEnt& Ent : Ents)
+	{
+		if (Ent.Name == TEXT("*1"))
+		{
+			if (!bLoggedDoor || !LoggedDoorOrigin.Equals(Ent.Origin, 8.f))
+			{
+				UE_LOG(LogTemp, Display, TEXT("ioq3 spike: door *1 at %s"), *Ent.Origin.ToString());
+				LoggedDoorOrigin = Ent.Origin;
+				bLoggedDoor = true;
+			}
+		}
+	}
+}
+
+void ASpikeReceiver::DropClient()
+{
+	if (ClientSocket)
+	{
+		ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(ClientSocket);
+		ClientSocket = nullptr;
+	}
+	Inbox.Reset();
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: renderer disconnected"));
 }
 
 void ASpikeReceiver::Poll()
@@ -408,6 +571,20 @@ void ASpikeReceiver::Poll()
 	if (!ListenSocket)
 	{
 		return;
+	}
+	if (ClientSocket)
+	{
+		/* A closed peer stays readable with no payload. HasPendingData stays
+		   false in that case, so the listen socket would never accept again. */
+		/* UE's stream Recv returns true with 0 bytes on WOULDBLOCK, and false
+		   when the peer has closed. A zero-byte success is an idle socket. */
+		uint8 Probe = 0;
+		int32 Peeked = 0;
+		const bool bOpen = ClientSocket->Recv(&Probe, 1, Peeked, ESocketReceiveFlags::Peek);
+		if (!bOpen)
+		{
+			DropClient();
+		}
 	}
 	if (!ClientSocket)
 	{
@@ -436,10 +613,7 @@ void ASpikeReceiver::Poll()
 	int32 Read = 0;
 	if (!ClientSocket->Recv(Inbox.GetData() + Start, (int32)Pending, Read) || Read <= 0)
 	{
-		ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(ClientSocket);
-		ClientSocket = nullptr;
-		Inbox.Reset();
-		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: renderer disconnected"));
+		DropClient();
 		return;
 	}
 	if (Read < (int32)Pending)
@@ -452,9 +626,7 @@ void ASpikeReceiver::Poll()
 		const uint32 Need = (uint32)Inbox[0] | ((uint32)Inbox[1] << 8) | ((uint32)Inbox[2] << 16) | ((uint32)Inbox[3] << 24);
 		if (Need > 64u * 1024u * 1024u)
 		{
-			ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)->DestroySocket(ClientSocket);
-			ClientSocket = nullptr;
-			Inbox.Reset();
+			DropClient();
 			return;
 		}
 		if ((uint32)Inbox.Num() < 4u + Need)
