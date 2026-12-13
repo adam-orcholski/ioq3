@@ -1,6 +1,6 @@
 # Graphics rebuild
 
-The analysis and the later phases are in `rebuild.md`. This file is how to set up the machine and what phase 0 actually contains.
+The analysis and the phase plan are in `rebuild.md`. This file is how to set up the machine, and what each phase has actually produced.
 
 ioquake3 stays the simulation. The picture is a separate process. Do not put Unreal headers in the GPL tree.
 
@@ -44,7 +44,9 @@ On this machine those workloads are installed: Desktop development with C++, .NE
 
 ## Phase 0
 
-`renderer_unreal.dll` is a normal refexport (`cl_renderer unreal`). ioquake3 keeps the simulation. On Windows it launches the Unreal picture and hides its own SDL window. Mouse and keys in the Unreal window are sent back on the same socket. Each frame it sends the camera, the world mesh, one inline model, one player family, and `models/weapons2` meshes to `127.0.0.1:27971`. The view weapon is drawn in front of the world. Retail hand files have tags and no triangles, so the fist is absent. The local body is still hidden in the eye view.
+Done. The exit was a walk through `q3dm2` whose picture matched the BSP, including door `*1`. `q3dm1` cannot show that door.
+
+`renderer_unreal.dll` is a normal refexport (`cl_renderer unreal`). ioquake3 keeps the simulation. Each frame it sends the camera, the world mesh, one inline model, and one player family to `127.0.0.1:27971`. The C checker is `ue_spike_view`. The UE project is `misc/ue_spike/Ioq3Spike`. Run only one listener. They share the port.
 
 The listener draws the picture. Two listeners exist and they use the same port, so run only one:
 
@@ -97,7 +99,19 @@ build-spike\Release\ioquake3.exe +set fs_basepath "D:\SteamLibrary\steamapps\com
 
 The renderer retries the port about once a second, so the listener can start second. The client log should contain `unreal spike: maps/q3dm2.bsp world 27826 verts, door *1 24 verts` and one `unreal spike connected` line.
 
-`build-spike\Release\ioq3ded.exe` is the dedicated server. A checked run served `q3dm1` on `127.0.0.1:27960`, and the client joined with `+connect 127.0.0.1`. The picture showed that map and the old HUD.
+## Phase 1
+
+Done. The exit was a client on the dedicated server, playing `q3dm1` with the old HUD.
+
+On Windows the renderer launches the Unreal picture once, hides the SDL window, and sends mouse and keys from that window back. Closing the picture stays closed. The view weapon is drawn in front of the world. Retail hand files have tags and no triangles, so the fist is absent. The local body stays hidden. The 3D status-bar head is not drawn. HUD images are the old TGA, PNG, and JPEG stretch pics. Dynamic lights are unshadowed point lights. A fullscreen RoQ is uploaded. A cinematic on a map surface still waits.
+
+`build-spike\Release\ioq3ded.exe` is the dedicated server. A checked run served `q3dm1` on `127.0.0.1:27960`, and the client joined with `+connect 127.0.0.1`. The picture showed that map, the rocket launcher, and the old HUD.
+
+One window: run ioquake3 and leave `ue_spike_view` closed. Click the Ioq3Spike window and walk with WASD and the mouse. Auto exposure is off. The startup map is `/Engine/Maps/Entry`. World, door, and player materials are emissive. A checked `q3dm2` run showed the gothic halls, and walking in that window moved the camera.
+
+## Phase 2
+
+The BSP half is done. The `.map` half is parked. `pak0` has no Radiant files, and q3map2 was not run.
 
 `build-spike\Release\ue_porter.exe` reads a pk3 and writes the BSP-only map list. A checked run of the Steam `pak0.pk3` found 31 maps, no `.map` files, and no load failures. The report is `misc/ue_porter/retail-bsp-only.txt`.
 
@@ -105,7 +119,7 @@ The renderer retries the port about once a second, so the listener can start sec
 build-spike\Release\ue_porter.exe "D:\SteamLibrary\steamapps\common\Quake 3 Arena\baseq3\pak0.pk3" misc\ue_porter\retail-bsp-only.txt
 ```
 
-`ue_porter export` writes one BSP as glTF and a shader manifest. Families and the first texture path come from `scripts/*.shader`. That picture is copied beside the glTF and used as base color and emissive. A `.tga` in the pak is written as PNG, because a glTF image is PNG or JPEG. A shader name that ends in `.tga` is also tried as `.jpg`. The pictures are not committed. The checked `q3dm2` file matched the live picture: world 27826 verts, inline `*1` and `*2` 24 verts each. The same manifest lists the entity lump: worldspawn message House of Pain, 79 lights, 27 misc_model props, and doors `*1` and `*2`. Origins stay out of the vertices. Fog brushes are listed the same way. `q3dm2` has none. A checked `q3dm4` recorded `textures/sfx/xdensegreyfog` on 197 surfaces, and `q3dm9` recorded six fogs whose surface counts match the BSP. The same export writes `model` and `model2` MD3s found in `pak0.pk3` through `pak8.pk3`. `q3dm2` lists 10 missing mapobject meshes. `q3dm0` wrote `fembotbig.gltf` and `xray.gltf`. Origins stay out of those meshes. `ue_porter batch` repeats that export for every BSP in the pak and writes a failure report. A checked run of the Steam `pak0.pk3` exported 31 maps with 0 failures. The report is `misc/ue_porter/retail-bsp-export.txt`. The glTF files stay out of the repo. Those meshes are retail geometry and were written under `%TEMP%\ioq3-spike\porter`, not into the repo.
+`ue_porter export` writes one BSP as glTF and a shader manifest. Families and the first texture path come from `scripts/*.shader`. The same command now also writes the phase 3 albedo next to the glTF. Those pictures are not committed. The checked `q3dm2` file matched the live picture: world 27826 verts, inline `*1` and `*2` 24 verts each. The same manifest lists the entity lump: worldspawn message House of Pain, 79 lights, 27 misc_model props, and doors `*1` and `*2`. Origins stay out of the vertices. Fog brushes are listed the same way. `q3dm2` has none. A checked `q3dm4` recorded `textures/sfx/xdensegreyfog` on 197 surfaces, and `q3dm9` recorded six fogs whose surface counts match the BSP. The same export writes `model` and `model2` MD3s found in `pak0.pk3` through `pak8.pk3`. `q3dm2` lists 10 missing mapobject meshes. `q3dm0` wrote `fembotbig.gltf` and `xray.gltf`. Origins stay out of those meshes. `ue_porter batch` repeats that export for every BSP in the pak and writes a failure report. A checked run of the Steam `pak0.pk3` exported 31 maps with 0 failures. The report is `misc/ue_porter/retail-bsp-export.txt`. The glTF files stay out of the repo. Those meshes are retail geometry and were written under `%TEMP%\ioq3-spike\porter`, not into the repo.
 
 ```
 build-spike\Release\ue_porter.exe export "D:\SteamLibrary\steamapps\common\Quake 3 Arena\baseq3\pak0.pk3" maps/q3dm2.bsp %TEMP%\ioq3-spike\porter
@@ -114,10 +128,20 @@ build-spike\Release\ue_porter.exe batch "D:\SteamLibrary\steamapps\common\Quake 
 
 `ue_porter md3` writes one MD3 as morph targets plus tag sockets. Frame 0 is the imported pose. A checked sarge `lower.md3` was 363 verts and 191 frames. When the MD3 has more than one frame, the glTF also has one joint named `md3` with every vertex weighted to it. UE 5.9 keeps those morph targets only on a skeletal mesh. The manifest names each skin surface as a glTF primitive slot. `lower_default.skin` puts `l_legs` on slot 0. Tag names that are not surfaces have no slot. The files stay under `%TEMP%\ioq3-spike\porter`.
 
-`misc/ue_porter/import_gltf.py` imports that glTF with `UnrealEditor-Cmd -ExecutePythonScript`. The path is the `IOQ3_PORTER_GLTF` environment variable. Nanite is enabled on `modelN` only. `modelN_blend` stays a normal mesh. Inline models are movable actors and the world stays static. A glTF that has morph targets imports as a skeletal mesh and stays non-Nanite. Scale stays 1. A checked `q3dm2` import wrote `/Game/Porter/q3dm2_picture` and stored BSP checksum `5dcae1f4` on that level as metadata tag `ioq3.bsp_crc`. That import assigned 94 albedo images across 94 material slots. Nanite allows 64 sections on one mesh, so the opaque world is `model0` (20877 solid tris, 64 materials) and `model0_2` (2318 solid tris, 11 materials). The blend mesh stays a normal mesh with the same albedo, 2790 solid tris. This is not a color match against the OpenGL picture. A checked sarge `lower.md3` import wrote `/Game/Porter/lower_picture`: 336 tris, 190 morph targets, and frame 0 as the base pose. Retail assets under `Content/Porter` are gitignored. The startup map is still `/Engine/Maps/Entry`.
+`misc/ue_porter/import_gltf.py` imports that glTF with `UnrealEditor-Cmd -ExecutePythonScript`. The path is the `IOQ3_PORTER_GLTF` environment variable. Nanite is enabled on opaque `modelN` meshes. `modelN_blend` stays a normal mesh. Inline models are movable actors and the world stays static. A glTF that has morph targets imports as a skeletal mesh and stays non-Nanite. Scale stays 1. A checked sarge `lower.md3` import wrote `/Game/Porter/lower_picture`: 336 tris, 190 morph targets, and frame 0 as the base pose. The imported level stores the BSP checksum as metadata tag `ioq3.bsp_crc`. Retail assets under `Content/Porter` are gitignored. The startup map is still `/Engine/Maps/Entry`.
 
 ```
 build-spike\Release\ue_porter.exe md3 "D:\SteamLibrary\steamapps\common\Quake 3 Arena\baseq3\pak0.pk3" models/players/sarge/lower.md3 %TEMP%\ioq3-spike\porter
 ```
 
-One window: run ioquake3 and leave `ue_spike_view` closed. The renderer starts `UnrealEditor.exe -game` on `misc/ue_spike/Ioq3Spike/Ioq3Spike.uproject` and hides the SDL window. Click the Ioq3Spike window and walk with WASD and the mouse. The game mode spawns `ASpikeReceiver`, which binds the same port. Auto exposure is off. The startup map is `/Engine/Maps/Entry`, and template static meshes in that level are destroyed so they do not cover the Quake geometry. World, door, and player materials are emissive, with a lit response for dynamic lights. The world is tinted by face normal so a hall is not one flat color. A checked `q3dm2` run showed the gothic halls, and walking in that window moved the camera.
+Not done: brush faces, q3map2 patch tessellation, and the buried-face filter.
+
+## Phase 3
+
+Started. Albedo is assigned on `q3dm2`. The look exit is not met.
+
+Each texture is one material. The first map image is copied beside the glTF as base color and emissive. A `.tga` is written as PNG, and a shader path that ends in `.tga` is also tried as `.jpg`. A checked import wrote `/Game/Porter/q3dm2_picture` and stored BSP checksum `5dcae1f4`. It assigned 94 albedo images across 94 material slots. Nanite allows 64 sections on one mesh, so the opaque world is `model0` (20877 solid tris, 64 materials) and `model0_2` (2318 solid tris, 11 materials). The blend mesh stays a normal mesh with the same albedo, 2790 solid tris. Blend materials are still opaque. Sky domes, additive flames, fog volumes, and a color match against OpenGL 2 stills of `q3dm1` and `q3dm6` are not done.
+
+## Phase 4, 5, and 6
+
+Not started. Phase 4 is the rest of the retail set in the picture. Phase 5 is a skeletal remaster. Phase 6 is Team Arena.

@@ -293,29 +293,33 @@ Human work after the tool runs:
 
 Estimates are one experienced person unless noted. They assume stock `baseq3` only, a private build that is allowed to use the retail pk3s, and the convert path for models. The rebuild path for characters is extra and called out.
 
-**0. Spike, 3 to 5 weeks.** UE 5.9 project, `q3dm1` only, converted world and one inline door, one player MD3 on the convert path, a localhost protocol with camera and a handful of entities, shared-texture or a throwaway window. Exit criterion: walk the map in ioquake3 and see the UE picture match the BSP within the silhouette tolerance, including the door moving.
+**0. Spike, 3 to 5 weeks. Done.** UE 5.9 project, `q3dm1` only, converted world and one inline door, one player MD3 on the convert path, a localhost protocol with camera and a handful of entities, shared-texture or a throwaway window. Exit criterion: walk the map in ioquake3 and see the UE picture match the BSP within the silhouette tolerance, including the door moving. Met on `q3dm2`. Retail `q3dm1` has no `func_door`.
 
-**1. Host, 8 to 12 weeks.** `renderer_unreal`, the versioned protocol, UE as the window, input forwarded back, 2D quad replay, cinematic upload, dynamic lights, first-person depth. Exit criterion: connect to an existing dedicated server and play `q3dm1` with the old HUD.
+**1. Host, 8 to 12 weeks. Done.** `renderer_unreal`, the versioned protocol, UE as the window, input forwarded back, 2D quad replay, cinematic upload, dynamic lights, first-person depth. Exit criterion: connect to an existing dedicated server and play `q3dm1` with the old HUD. Met locally.
 
-**2. Map porter, 8 to 12 weeks.** `.map` parse, brush faces and UVs, patch tessellation through q3map2, buried-face filter, one mesh per `func_*`, MD3 morph or VAT, skins, shader-family assignment, checksum manifest, Python import, Nanite on opaque sections. BSP `-convert` only for maps that have no `.map`. Exit criterion: a batch run over every stock map that has a `.map`, a written list of the retail maps that had only a `.bsp`, and a failure report for both.
+**2. Map porter, 8 to 12 weeks. BSP half done.** `.map` parse, brush faces and UVs, patch tessellation through q3map2, buried-face filter, one mesh per `func_*`, MD3 morph or VAT, skins, shader-family assignment, checksum manifest, Python import, Nanite on opaque sections. BSP `-convert` only for maps that have no `.map`. Exit criterion: a batch run over every stock map that has a `.map`, a written list of the retail maps that had only a `.bsp`, and a failure report for both. The list and the BSP batch are done. The `.map` batch is empty because `pak0` has no Radiant files and q3map2 was not run.
 
-**3. Look, 6 to 10 weeks, programmer plus a technical artist.** Material families, sky domes, fog, Niagara stand-ins for rails, lightning, plasma, smoke, blood, and shells, unshadowed dynamic lights, color match against OpenGL 2 stills of `q3dm1` and `q3dm6`. Exit criterion: a deathmatch on those two maps that reads as Quake III at a glance, lit by Lumen.
+**3. Look, 6 to 10 weeks, programmer plus a technical artist. Started.** Material families, sky domes, fog, Niagara stand-ins for rails, lightning, plasma, smoke, blood, and shells, unshadowed dynamic lights, color match against OpenGL 2 stills of `q3dm1` and `q3dm6`. Exit criterion: a deathmatch on those two maps that reads as Quake III at a glance, lit by Lumen. The first slice assigns albedo on `q3dm2`. The exit is not met.
 
-**4. Stock set, 8 to 14 weeks of art on top of the batch convert. Two artists land at the short end.** Alignment overlay on every map, sun and fog, crack and silhouette fixes, view weapons, all 25 player models on the convert path, items and weapons. Exit criterion: the retail map list loads and a full match can be played on each.
+**4. Stock set, 8 to 14 weeks of art on top of the batch convert. Not started.** Two artists land at the short end. Alignment overlay on every map, sun and fog, crack and silhouette fixes, view weapons, all 25 player models on the convert path, items and weapons. Exit criterion: the retail map list loads and a full match can be played on each.
 
-**5. Model remaster, optional, a few person-months of character work.** Skeletal rebuild of the 25 players and the view weapons. Not required to prove the host. Do it after phase 4 so animation parity is judged against a picture that already matches.
+**5. Model remaster, optional, not started.** A few person-months of character work. Skeletal rebuild of the 25 players and the view weapons. Not required to prove the host. Do it after phase 4 so animation parity is judged against a picture that already matches.
 
-**6. Team Arena, optional, roughly half of phases 2 through 4 again.** Same tools, new content. Missionpack shaders add a few families (the nailgun and the proxy effects). Budget a few weeks of importer fixes before the art pass.
+**6. Team Arena, optional, not started.** Roughly half of phases 2 through 4 again. Same tools, new content. Missionpack shaders add a few families (the nailgun and the proxy effects). Budget a few weeks of importer fixes before the art pass.
 
 A single showcase map, stopped at phase 3, is a reasonable end if the question is "does this look worth it." The full retail set is phase 4.
 
-## Phase 0 status
+## Phase 0
 
-The spike is in the tree. `renderer_unreal` is a refexport that publishes the world, one inline model, and one player family on `127.0.0.1:27971`. `ue_spike_view` draws that stream. `misc/ue_spike/Ioq3Spike` is a UE 5.9 project that speaks the same packets. It compiles against the install at `D:\Unreal Engine\UE_5.9` and has been run with `-game`. The picture materials are unlit. A lit material with auto exposure off drew black, and one flat gray hid every wall edge, so the world color follows the face normal. A live `q3dm2` view in that window shows the BSP halls, Uriel's lower and upper meshes, and door `*1`. Touching the door moved its origin from 0 to about 140 cm along X. Setup details are in `rebuild_readme.md`.
+Done. The exit was checked on `q3dm2`, the smallest stock map with a `func_door`.
 
-Retail `q3dm1` has no inline brush models, so it cannot show a moving door. Its world still loads: 18736 verts, 16619 triangles, and a downward view lit 333611 of 518400 pixels. `q3dm2` is the smallest stock map with a `func_door`. Door `*1` is 24 verts. Shifting it 64 units changed 56979 framebuffer bytes, with 45312 door pixels in view.
-
-A live `+devmap q3dm2` with `+set cl_renderer unreal` loaded that world, that door, and `models/players/uriel/lower.md3` plus `upper.md3`, and held one connection to the viewer. The default head is `sarge`, and the spike converts only the first player family, so the head mesh is not sent.
+- `renderer_unreal` publishes the world, one inline model, and one player family on `127.0.0.1:27971`.
+- `ue_spike_view` draws that stream. `misc/ue_spike/Ioq3Spike` is the UE 5.9 project and has been run with `-game`.
+- A live `q3dm2` view showed the BSP halls, Uriel `lower.md3` and `upper.md3`, and door `*1`. Touching the door moved its origin from 0 to about 140 cm along X.
+- `q3dm1` has no inline brush model. Its world still loads: 18736 verts, 16619 triangles. A downward view lit 333611 of 518400 pixels.
+- Door `*1` is 24 verts. Shifting it 64 units changed 56979 framebuffer bytes, with 45312 door pixels in view.
+- The default head is Sarge, a different family from Uriel, so the head mesh was not sent.
+- The first picture used a flat color from the face normal. Phase 1 replaced that with emissive materials. Setup is in `rebuild_readme.md`.
 
 ```
 build-spike\Release\ue_spike_view.exe
@@ -324,15 +328,59 @@ build-spike\Release\ioquake3.exe +set fs_basepath "D:\SteamLibrary\steamapps\com
 
 `ue_spike_view --selftest maps/q3dm1.bsp` checks the world. The same command on `q3dm2.bsp` checks the door. The viewer raster is software and will hitch the game while it fills the frame.
 
-## Phase 1 status
+## Phase 1
 
-The host has started. ioquake3 still simulates. On Windows `renderer_unreal` launches the UE 5.9 picture, hides the SDL window, and reads mouse and keys from that window back into `Com_QueueEvent`. The picture is the only window. A checked `q3dm2` run connected, showed the halls in first person, and moved the camera when the Unreal window received walk and look.
+Done. The exit was checked locally.
 
-2D draws are recorded after that 3D scene and sent at the end of the frame. `gfx` images (TGA, PNG, and JPEG, or the first `map` in a shader script) are uploaded once. The picture draws those stretch pics with alpha in the 1280x720 virtual window, on top of the halls. A missing image is skipped, so an untextured quad does not cover the world.
+- On Windows `renderer_unreal` launches the UE 5.9 picture once, hides the SDL window, and reads mouse and keys from that window back into `Com_QueueEvent`. Closing the picture stays closed.
+- A checked `q3dm2` run showed the halls in first person and moved the camera from walk and look in the Unreal window.
+- 2D draws are sent after the 3D scene. TGA, PNG, and JPEG `gfx` images, or the first `map` in a shader, are uploaded once and drawn with alpha in the 1280x720 window. A missing image is skipped.
+- The view weapon is `models/weapons2/machinegun/machinegun.md3`, drawn in front of the world. Retail `*_hand.md3` files are tags only, so there is no fist. The local body stays hidden. The 3D status-bar head is not drawn, because that icon camera was replacing the player view.
+- Dynamic lights are unshadowed point lights on the emissive color. A fullscreen RoQ is uploaded and drawn with the 2D quads. A cinematic on a map surface still waits for world materials.
+- `ioq3ded` served `q3dm1` on `127.0.0.1:27960`. The Unreal client joined. The picture showed the arena hall, the rocket launcher, and the old HUD (health, armor, ammo, weapon bar, crosshair).
 
-`models/weapons2` meshes are converted with the player. The view weapon (`RF_FIRST_PERSON`) is drawn in a pass that ignores world depth, which is this picture's stand-in for Quake's `glDepthRange(0, 0.3)`. A live `q3dm2` run placed `models/weapons2/machinegun/machinegun.md3` there. Retail `*_hand.md3` files are tags only, with no triangles, so there is no fist mesh to draw. The weapon mesh is still frame 0. The local body (`RF_THIRD_PERSON`) stays hidden so it does not fill the eye view. Dynamic lights in the frame packet are unshadowed point lights on top of that emissive color. A fullscreen RoQ frame is uploaded as an image and drawn with the 2D quads. A cinematic playing on a map surface still waits for world materials.
+## Phase 2
 
-The host exit was checked locally. `ioq3ded` served `q3dm1` on `127.0.0.1:27960`, and the Unreal client joined it. The picture showed the arena hall, the rocket launcher, and the old HUD (health, armor, ammo, weapon bar, crosshair). Phase 2 has started with `ue_porter`. It reads a pk3, lists every `maps/*.bsp` that has no sibling `.map`, and checks each BSP with the same draw-surface reader as the live picture. On this machine's `pak0.pk3` that was 31 BSP-only maps, 0 Radiant files, and 0 failures. `q3dm1` is 18736 verts and no inline model. `q3dm2` is 27826 verts and door `*1`. q3map2 and the `.map` brush path are still ahead. The report is `misc/ue_porter/retail-bsp-only.txt`. `ue_porter export` writes one BSP as glTF plus a shader manifest. Positions are meters `(qx, qz, -qy) * 0.0254`, so Unreal Interchange's `(gx, gz, gy) * 100` lands on the picture's `(qx, -qy, qz) * 2.54`. Indices are swapped once. A checked export matched those live counts: `q3dm2` world 27826 verts and 26521 tris, with inline `*1` and `*2` each 24 verts and 12 tris; `q3dm1` 18736 verts and 16619 tris. Families come from `scripts/*.shader`: `surfaceparm sky`, `skyparms`, and `blendFunc`. A surface with no script stays opaque. The sidecar records the first `map` image and does not copy the picture. A checked `q3dm2` pass read 1399 shader definitions from 27 scripts. The toxic sky is `sky`, the pool light is `additive`, and `textures/gothic_wall/oct20clava` stays opaque because that wall has no script. The glTF stays outside the repo. `ue_porter md3` writes one MD3 as glTF morph targets, with frame 0 at weight 0 and tag sockets from that frame. A checked sarge export matched the live picture: lower 363 verts and 191 frames, upper 328 verts, head 108 verts. `machinegun.md3` is 188 verts and one frame. `machinegun_hand.md3` is tags only, 16 frames and no triangles. Skin lines are recorded and the pictures are not copied. These meshes stay outside the repo, and they are not Nanite meshes. `misc/ue_porter/import_gltf.py` imports one of those glTF files into `/Game/Porter`. Opaque sections are one mesh named `modelN` and get Nanite. Every other family is `modelN_blend` and stays a normal mesh. World `model0` is static. Later inline models are movable. Actor scale stays 1. A checked `q3dm2` import kept the solid triangles: world 23195 opaque and 2790 blended, and each inline model 8 opaque and 4 blended. Unreal drops the zero-area triangles (432 on the world opaque mesh, 104 on the blend mesh). The imported level is `/Game/Porter/q3dm2_picture`. The live picture still starts on `/Engine/Maps/Entry`. Those assets stay outside the repo. The same `q3dm2` manifest lists the entity lump without baking origins into vertices: worldspawn message House of Pain, 79 lights, 27 `misc_model` props, and doors `*1` and `*2`. Sky is `textures/skies/toxicskytim_dm5`. Fog brushes are axial bounds in Quake units and stay out of the vertices. `q3dm2` has none. `q3dm4` has one, `textures/sfx/xdensegreyfog`, from (-640, -1024, -384) to (256, -512, -256), on 197 surfaces, color 0.7 0.7 0.7 and depth 1700. `q3dm9` has six, and those surface counts match the BSP fog indices. A map export also writes each `model` and `model2` MD3 when that file is in `pak0.pk3` through `pak8.pk3`. Origins stay in the entity list. `q3dm2` names 10 of those meshes and none of them are in the paks, so the manifest records them as missing. `q3dm0` wrote `fembotbig.md3` (417 verts, 1 frame) and `xray.md3` (405 verts, 1 frame) from `pak0.pk3`. An MD3 manifest names the glTF primitive as the material slot. Sarge `lower_default.skin` puts `l_legs` on slot 0 and `models/players/sarge/band.tga`. Pictures are not copied. There is no `.map` beside these BSPs. `ue_porter batch` exported all 31 of those BSPs. The report is `misc/ue_porter/retail-bsp-export.txt`: 31 exports, 0 failures, and the world vert counts match the earlier list. The `.map` batch is 0 maps because q3map2 was not run. The glTF files stayed in `%TEMP%\ioq3-spike\porter\batch`. A morph MD3 cannot stay a static mesh: UE 5.9 Interchange keeps glTF morph targets on skeletal meshes only, so the exporter adds one joint named `md3` and a full weight on every vertex when the file has more than one frame. A checked import of sarge `lower.md3` wrote `/Game/Porter/lower_picture`. The skeletal mesh has 336 tris and 190 morph targets, Nanite is off, the actor scale is 1, and the base pose is frame 0. Interchange reported 387 vertices against 363 in the glTF. The MD3 frame names are all `(from ASE)`, so Unreal renames the targets and the check is the count. The imported level stores the BSP checksum as metadata tag `ioq3.bsp_crc`. A checked `q3dm2` import stored `5dcae1f4`, the same crc as the manifest. Phase 3 has started with albedo. Each texture is one glTF material, the first map image is copied beside the glTF, and a `.tga` is written as PNG. A shader path that ends in `.tga` is also tried as `.jpg`. Nanite allows 64 sections, so the opaque world is split into `model0` and `model0_2`. A checked import of that file kept the solid triangles: 20877 and 2318 on the two opaque world meshes, 2790 on the blend mesh, and 8 and 4 on each inline model. All 94 images imported. Blend materials are still opaque. Sky domes, additive blend, and the OpenGL still match are still ahead.
+The BSP half is done. The Radiant half is parked.
+
+Done:
+
+- `ue_porter` lists every `maps/*.bsp` with no sibling `.map`. Steam `pak0.pk3` was 31 BSP-only maps, 0 Radiant files, and 0 failures. The report is `misc/ue_porter/retail-bsp-only.txt`. `q3dm1` is 18736 verts and no inline model. `q3dm2` is 27826 verts and door `*1`.
+- `ue_porter export` writes one BSP as glTF plus a shader manifest. Positions are meters `(qx, qz, -qy) * 0.0254`. Indices are swapped once. A checked export matched the live counts: `q3dm2` world 27826 verts and 26521 tris, inline `*1` and `*2` each 24 verts and 12 tris, crc `5dcae1f4`. `q3dm1` is 18736 verts and 16619 tris.
+- Families come from `scripts/*.shader`: `surfaceparm sky`, `skyparms`, and `blendFunc`. A surface with no script stays opaque. A checked `q3dm2` pass read 1399 definitions from 27 scripts. The toxic sky is `sky`, the pool light is `additive`, and `textures/gothic_wall/oct20clava` stays opaque because that wall has no script.
+- The `q3dm2` manifest lists the entity lump without baking origins into vertices: worldspawn message House of Pain, 79 lights, 27 `misc_model` props, and doors `*1` and `*2`. Sky is `textures/skies/toxicskytim_dm5`.
+- Fog brushes are axial bounds in Quake units. `q3dm2` has none. `q3dm4` has one, `textures/sfx/xdensegreyfog`, on 197 surfaces. `q3dm9` has six, and those surface counts match the BSP.
+- `model` and `model2` MD3s are separate glTF files when they are in `pak0.pk3` through `pak8.pk3`. `q3dm2` names 10 and none are in the paks. `q3dm0` wrote `fembotbig.md3` (417 verts, 1 frame) and `xray.md3` (405 verts, 1 frame).
+- `ue_porter batch` exported all 31 BSPs. `misc/ue_porter/retail-bsp-export.txt` says 31 exports, 0 failures, and the world vert counts match the list. The `.map` line is 0 maps because q3map2 was not run. q3map2 is not reimplemented.
+- `ue_porter md3` writes morph targets, frame 0 at weight 0, and tag sockets. Checked sarge: lower 363 verts and 191 frames, upper 328 verts, head 108 verts. `machinegun.md3` is 188 verts and one frame. `machinegun_hand.md3` is tags only. A multi-frame file adds one joint named `md3` so UE 5.9 keeps the morphs on a skeletal mesh. Skin lines name the material slot. Sarge `lower_default.skin` puts `l_legs` on slot 0.
+- `misc/ue_porter/import_gltf.py` imports into `/Game/Porter`. Opaque meshes get Nanite. Blend meshes stay normal. World actors are static. Inline actors are movable. Scale stays 1. A checked sarge `lower.md3` import wrote `/Game/Porter/lower_picture`: 336 tris, 190 morph targets, Nanite off, frame 0. Interchange reported 387 vertices against 363 in the glTF. The imported level stores `ioq3.bsp_crc`. The checked `q3dm2` value is `5dcae1f4`. The live picture still starts on `/Engine/Maps/Entry`. Geometry and textures stay outside the repo.
+
+Not done: brush faces, patch tessellation through q3map2, and the buried-face filter. Retail `pak0` has no `.map` to feed that path.
+
+## Phase 3
+
+Started. Albedo is on `q3dm2`. The look exit is not met.
+
+Done:
+
+- Each texture is one glTF material. The first map image is copied beside the glTF as base color and emissive. A `.tga` is written as PNG. A shader path that ends in `.tga` is also tried as `.jpg`.
+- Nanite allows 64 sections, so the opaque world is `model0` and `model0_2`.
+- A checked import kept the solid triangles: 20877 and 2318 on those two meshes, 2790 on the blend mesh, and 8 and 4 on each inline model. All 94 images imported. Unreal still drops the zero-area triangles (432 opaque, 104 blend) from the raw 23627 and 2894.
+- World stays static, inlines stay movable, scale stays 1, and the level checksum is still `5dcae1f4`.
+
+Not done: sky domes, fog volumes, additive and translucent blend, Niagara stand-ins, and a color match against OpenGL 2 stills of `q3dm1` and `q3dm6`. Blend materials still use the albedo as an opaque surface. Dynamic lights already exist from phase 1 and are not Lumen-matched.
+
+## Phase 4
+
+Not started. The 31-map glTF batch exists. Playing each retail map in the Unreal picture does not.
+
+## Phase 5
+
+Not started.
+
+## Phase 6
+
+Not started.
 
 Rough total for a faithful visual host of stock Arena, converted meshes, Lumen, old HUD: on the order of 8 to 12 person-months of engineering and technical art, plus 2 to 4 person-months of environment cleanup. A true model remaster is additional character art, not additional engine work.
 
