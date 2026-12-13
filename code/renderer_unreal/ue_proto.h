@@ -7,8 +7,10 @@ Little-endian. Each datagram is:
   uint32 type
   payload
 
-The Quake process keeps the window and the input. The picture process
-listens on 127.0.0.1:UE_SPIKE_PORT and draws what these packets describe.
+The picture process listens on 127.0.0.1:UE_SPIKE_PORT.
+ioquake3 sends hello, mesh, and frame. The picture sends input back
+on the same connection. ioquake3 launches the picture and hides its
+own SDL window, so the Unreal window is the one the player uses.
 ===========================================================================
 */
 #ifndef UE_PROTO_H
@@ -23,6 +25,11 @@ listens on 127.0.0.1:UE_SPIKE_PORT and draws what these packets describe.
 #define UE_MSG_HELLO	1
 #define UE_MSG_MESH	2
 #define UE_MSG_FRAME	3
+#define UE_MSG_INPUT	4	/* picture -> renderer */
+
+#define UE_INPUT_KEY	1	/* u16 key, u8 down */
+#define UE_INPUT_MOUSE	2	/* i16 dx, i16 dy */
+#define UE_INPUT_CHAR	3	/* u16 code */
 
 #define UE_NAME_MAX	64
 

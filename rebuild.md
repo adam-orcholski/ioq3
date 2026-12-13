@@ -324,6 +324,10 @@ build-spike\Release\ioquake3.exe +set fs_basepath "D:\SteamLibrary\steamapps\com
 
 `ue_spike_view --selftest maps/q3dm1.bsp` checks the world. The same command on `q3dm2.bsp` checks the door. The viewer raster is software and will hitch the game while it fills the frame.
 
+## Phase 1 status
+
+The host has started. ioquake3 still simulates. On Windows `renderer_unreal` launches the UE 5.9 picture, hides the SDL window, and reads mouse and keys from that window back into `Com_QueueEvent`. The picture is the only window. A checked `q3dm2` run connected, showed the halls in first person, and moved the camera when the Unreal window received walk and look. View weapons, the HUD, cinematics, and dynamic lights are still later host work. The map porter is phase 2.
+
 Rough total for a faithful visual host of stock Arena, converted meshes, Lumen, old HUD: on the order of 8 to 12 person-months of engineering and technical art, plus 2 to 4 person-months of environment cleanup. A true model remaster is additional character art, not additional engine work.
 
 ## Risks
@@ -348,11 +352,11 @@ Rough total for a faithful visual host of stock Arena, converted meshes, Lumen, 
 
 ## Rights
 
-ioquake3 is GPL. Modifications to the engine that you ship, including `renderer_unreal`, have to be released under the GPL. The README in this repo already states that obligation, and it states that the proprietary Quake III game-source license is not usable for a standalone product.
+The published engine work is GPL, the same way ioquake3 is. That covers `renderer_unreal`, the scene protocol, and the client hook that receives input. Those files live in this repo and ship as source.
 
-Unreal Engine 5.9 is under Epic's EULA. Ship it as its own program. Do not link it into the GPL binary.
+The Unreal picture is a second program under Epic's EULA. Its source can be published next to the GPL tree, in `misc/ue_spike`, and anyone who builds it accepts that EULA. Epic's December 2026 terms allow distributing engine source. They do not let that program be relicensed as GPL, and they do not let it be linked into `ioquake3.exe`. One combined GPL binary is not available. The open project is two programs that talk over the protocol.
 
-The retail maps, models, and textures cannot be redistributed as UE assets just because the geometry was re-exported. A rebuilt `q3dm6` is still a derivative of id's map. A private experiment on a machine that has a legal copy of the game is a different situation from a public download. For anything that will be shared, the practical content source is art that this project owns, or a content pack with a license that allows derivative works (OpenArena-style replacements are the usual route). The tools and the host do not have that problem. The imported pk3 output does.
+Quake III textures, music, maps, models, and the other retail data stay on the ioquake3 rule. They are not in this repo, and they are not GPL. Playing needs a real copy of the game. Point `fs_basepath` at that install, the same way a normal ioquake3 build does. The picture reads the assets the client already loaded from those pk3s. Re-exporting a map into Unreal does not create a right to upload those textures or that geometry. A public download of a rebuilt `q3dm6` is still a derivative of id's map. A machine that already has a legal copy can use that copy. Art this project owns, or a pack that allows derivatives, is what can be shipped as a download.
 
 ## What this does not buy
 

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "InputCoreTypes.h"
 #include "SpikeReceiver.generated.h"
 
 class UCameraComponent;
@@ -44,12 +45,28 @@ private:
 		float Axis[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
 	};
 
+	struct FWatchKey
+	{
+		FKey Key;
+		int32 Quake = 0;
+		int32 Char = 0;
+		bool bDown = false;
+	};
+
 	bool Listen();
 	void Poll();
 	void Consume(const uint8* Data, int32 Len);
 	void BuildMesh(FSpikeMesh& Mesh);
 	void ApplyFrame();
 	void AddFillLight(const FRotator& Rotation);
+	void CaptureInput();
+	void SendInput();
+	void SendRaw(const uint8* Payload, int32 Len);
+	void SendKey(int32 Key, bool bDown);
+	void SendMouse(int32 DX, int32 DY);
+	void SendChar(int32 Code);
+	void AddWatch(const FKey& Key, int32 Quake, int32 Char);
+	void ResetKeys();
 	static FVector ConvertPoint(float X, float Y, float Z, float Scale);
 	static FVector ConvertDir(float X, float Y, float Z);
 	FMatrix EntityMatrix(const FSpikeEnt& Ent) const;
@@ -86,6 +103,12 @@ private:
 	FVector LoggedCamOrigin = FVector::ZeroVector;
 	FVector LoggedDoorOrigin = FVector::ZeroVector;
 	bool bLoggedDoor = false;
+	bool bInputReady = false;
+	bool bShiftDown = false;
+	bool bCtrlDown = false;
+	bool bAltDown = false;
+	int32 MouseWarmup = 0;
+	TArray<FWatchKey> WatchKeys;
 
 	void DropClient();
 };

@@ -3242,6 +3242,10 @@ int CL_ScaledMilliseconds(void) {
 	return Sys_Milliseconds()*com_timescale->value;
 }
 
+static void CL_RefQueueEvent( int time, int type, int value, int value2, int ptrLength, void *ptr ) {
+	Com_QueueEvent( time, (sysEventType_t)type, value, value2, ptrLength, ptr );
+}
+
 /*
 ============
 CL_InitRef
@@ -3337,6 +3341,7 @@ void CL_InitRef( void ) {
 	ri.Sys_GLimpSafeInit = Sys_GLimpSafeInit;
 	ri.Sys_GLimpInit = Sys_GLimpInit;
 	ri.Sys_LowPhysicalMemory = Sys_LowPhysicalMemory;
+	ri.Com_QueueEvent = CL_RefQueueEvent;
 
 	ret = GetRefAPI( REF_API_VERSION, &ri );
 

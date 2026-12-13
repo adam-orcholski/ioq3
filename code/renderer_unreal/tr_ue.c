@@ -2,9 +2,10 @@
 ===========================================================================
 renderer_unreal
 
-Throwaway window plus a localhost picture feed. The client still owns
-input. A picture process on 127.0.0.1:27971 draws the world, one inline
-door, and one player model. Run it with:
+ioquake3 stays the simulation. This refresh backend publishes the scene
+to a picture process on 127.0.0.1:27971 and reads mouse and keys back.
+On Windows it launches the Unreal picture and hides the SDL window, so
+the player moves in the one Unreal window.
 
   ioquake3 +set cl_renderer unreal
 ===========================================================================
@@ -13,6 +14,7 @@ door, and one player model. Run it with:
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
 #endif
 
 #include "../qcommon/q_shared.h"
@@ -54,6 +56,13 @@ static int ue_winH = 720;
 static SOCKET ue_sock = INVALID_SOCKET;
 static int ue_wsa;
 static int ue_nextConnect;
+static unsigned char ue_rx[8192];
+static int ue_rxLen;
+static cvar_t *ue_spawnCvar;
+static cvar_t *ue_editorCvar;
+static cvar_t *ue_projectCvar;
+static int ue_pictureLaunched;
+static int ue_connectMisses;
 #endif
 
 static refEntity_t ue_scene[MAX_REFENTITIES];
@@ -121,6 +130,7 @@ static void UE_CloseSock( void ) {
 		closesocket( ue_sock );
 		ue_sock = INVALID_SOCKET;
 	}
+	ue_rxLen = 0;
 }
 
 static int UE_SendRaw( const unsigned char *data, int len ) {
@@ -173,6 +183,209 @@ static void UE_ResendMeshes( void ) {
 	}
 }
 
+static unsigned UE_RxU32( const unsigned char *p ) {
+	return (unsigned)p[0] | ( (unsigned)p[1] << 8 ) | ( (unsigned)p[2] << 16 ) | ( (unsigned)p[3] << 24 );
+}
+
+static int UE_RxU16( const unsigned char *p ) {
+	return (int)p[0] | ( (int)p[1] << 8 );
+}
+
+static int UE_RxI16( const unsigned char *p ) {
+	int v = UE_RxU16( p );
+	if ( v & 0x8000 ) {
+		v -= 0x10000;
+	}
+	return v;
+}
+
+static void UE_ApplyInput( const unsigned char *p, int len ) {
+	unsigned type;
+	int kind;
+	int now;
+
+	if ( len < 5 || !ri.Com_QueueEvent ) {
+		return;
+	}
+	type = UE_RxU32( p );
+	if ( type != UE_MSG_INPUT ) {
+		return;
+	}
+	kind = p[4];
+	now = ri.Milliseconds ? ri.Milliseconds() : 0;
+	/* sysEventType_t: SE_KEY 1, SE_CHAR 2, SE_MOUSE 3. */
+	if ( kind == UE_INPUT_KEY && len >= 8 ) {
+		ri.Com_QueueEvent( now, 1, UE_RxU16( p + 5 ), p[7] ? 1 : 0, 0, NULL );
+	} else if ( kind == UE_INPUT_MOUSE && len >= 9 ) {
+		ri.Com_QueueEvent( now, 3, UE_RxI16( p + 5 ), UE_RxI16( p + 7 ), 0, NULL );
+	} else if ( kind == UE_INPUT_CHAR && len >= 7 ) {
+		ri.Com_QueueEvent( now, 2, UE_RxU16( p + 5 ), 0, 0, NULL );
+	}
+}
+
+static void UE_ReadInput( void ) {
+	u_long avail = 0;
+	int n;
+
+	if ( ue_sock == INVALID_SOCKET ) {
+		return;
+	}
+	if ( ioctlsocket( ue_sock, FIONREAD, &avail ) != 0 ) {
+		UE_CloseSock();
+		return;
+	}
+	if ( avail > 0 ) {
+		if ( ue_rxLen + (int)avail > (int)sizeof( ue_rx ) ) {
+			UE_CloseSock();
+			return;
+		}
+		n = recv( ue_sock, (char *)ue_rx + ue_rxLen, (int)avail, 0 );
+		if ( n <= 0 ) {
+			UE_CloseSock();
+			return;
+		}
+		ue_rxLen += n;
+	}
+	while ( ue_rxLen >= 4 ) {
+		unsigned need = UE_RxU32( ue_rx );
+		int used;
+		if ( need > 64 ) {
+			UE_CloseSock();
+			return;
+		}
+		if ( ue_rxLen < 4 + (int)need ) {
+			break;
+		}
+		UE_ApplyInput( ue_rx + 4, (int)need );
+		used = 4 + (int)need;
+		memmove( ue_rx, ue_rx + used, (size_t)( ue_rxLen - used ) );
+		ue_rxLen -= used;
+	}
+}
+
+static int UE_ToWide( const char *src, wchar_t *dst, int dstChars ) {
+	if ( !src || !src[0] ) {
+		dst[0] = 0;
+		return 0;
+	}
+	if ( MultiByteToWideChar( CP_ACP, 0, src, -1, dst, dstChars ) <= 0 ) {
+		dst[0] = 0;
+		return 0;
+	}
+	return 1;
+}
+
+static int UE_FileExists( const wchar_t *path ) {
+	DWORD attr = GetFileAttributesW( path );
+	return attr != INVALID_FILE_ATTRIBUTES && !( attr & FILE_ATTRIBUTE_DIRECTORY );
+}
+
+static void UE_TrimSlash( wchar_t *path ) {
+	size_t n = wcslen( path );
+	while ( n > 0 && ( path[n - 1] == L'\\' || path[n - 1] == L'/' ) ) {
+		path[--n] = 0;
+	}
+}
+
+static int UE_FindEditor( wchar_t *dst, int dstChars ) {
+	HKEY key = NULL;
+	wchar_t root[1024];
+	DWORD nbytes = sizeof( root );
+	DWORD typ = 0;
+
+	dst[0] = 0;
+	if ( ue_editorCvar && UE_ToWide( ue_editorCvar->string, dst, dstChars ) && UE_FileExists( dst ) ) {
+		return 1;
+	}
+	dst[0] = 0;
+	if ( RegOpenKeyExW( HKEY_CURRENT_USER, L"SOFTWARE\\Epic Games\\Unreal Engine\\Builds", 0, KEY_QUERY_VALUE, &key ) == ERROR_SUCCESS ) {
+		if ( RegQueryValueExW( key, L"5.9", NULL, &typ, (LPBYTE)root, &nbytes ) == ERROR_SUCCESS && typ == REG_SZ ) {
+			UE_TrimSlash( root );
+			_snwprintf( dst, dstChars, L"%s\\Engine\\Binaries\\Win64\\UnrealEditor.exe", root );
+			dst[dstChars - 1] = 0;
+		}
+		RegCloseKey( key );
+	}
+	if ( UE_FileExists( dst ) ) {
+		return 1;
+	}
+	_snwprintf( dst, dstChars, L"D:\\Unreal Engine\\UE_5.9\\Engine\\Binaries\\Win64\\UnrealEditor.exe" );
+	dst[dstChars - 1] = 0;
+	return UE_FileExists( dst );
+}
+
+static int UE_FindProject( wchar_t *dst, int dstChars ) {
+	wchar_t exe[1024];
+	wchar_t rel[1024];
+	wchar_t *slash;
+
+	dst[0] = 0;
+	if ( ue_projectCvar && UE_ToWide( ue_projectCvar->string, dst, dstChars ) && UE_FileExists( dst ) ) {
+		return 1;
+	}
+	if ( !GetModuleFileNameW( NULL, exe, ARRAY_LEN( exe ) ) ) {
+		return 0;
+	}
+	slash = wcsrchr( exe, L'\\' );
+	if ( !slash ) {
+		return 0;
+	}
+	*slash = 0;
+	_snwprintf( rel, ARRAY_LEN( rel ), L"%s\\..\\..\\misc\\ue_spike\\Ioq3Spike\\Ioq3Spike.uproject", exe );
+	rel[ARRAY_LEN( rel ) - 1] = 0;
+	if ( !GetFullPathNameW( rel, dstChars, dst, NULL ) ) {
+		return 0;
+	}
+	return UE_FileExists( dst );
+}
+
+static void UE_LaunchPicture( void ) {
+	wchar_t editor[1024];
+	wchar_t project[1024];
+	wchar_t cmd[4096];
+	char narrow[1024];
+	STARTUPINFOW si;
+	PROCESS_INFORMATION pi;
+
+	if ( ue_pictureLaunched ) {
+		return;
+	}
+	ue_pictureLaunched = 1;
+	if ( !ue_spawnCvar ) {
+		ue_spawnCvar = ri.Cvar_Get( "ue_spawn", "1", CVAR_ARCHIVE );
+		ue_editorCvar = ri.Cvar_Get( "ue_editor", "", CVAR_ARCHIVE );
+		ue_projectCvar = ri.Cvar_Get( "ue_project", "", CVAR_ARCHIVE );
+	}
+	if ( !ue_spawnCvar->integer ) {
+		ri.Printf( PRINT_ALL, "unreal picture spawn is off (ue_spawn 0)\n" );
+		return;
+	}
+	if ( !UE_FindEditor( editor, ARRAY_LEN( editor ) ) || !UE_FindProject( project, ARRAY_LEN( project ) ) ) {
+		ri.Printf( PRINT_ALL, "unreal picture was not launched. Set ue_editor and ue_project.\n" );
+		return;
+	}
+	_snwprintf( cmd, ARRAY_LEN( cmd ), L"\"%s\" \"%s\" -game -log -windowed -ResX=1280 -ResY=720 -nosplash", editor, project );
+	cmd[ARRAY_LEN( cmd ) - 1] = 0;
+	memset( &si, 0, sizeof( si ) );
+	si.cb = sizeof( si );
+	memset( &pi, 0, sizeof( pi ) );
+	if ( !CreateProcessW( editor, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi ) ) {
+		ri.Printf( PRINT_ALL, "unreal picture launch failed (%lu)\n", GetLastError() );
+		return;
+	}
+	CloseHandle( pi.hThread );
+	CloseHandle( pi.hProcess );
+	WideCharToMultiByte( CP_ACP, 0, project, -1, narrow, sizeof( narrow ), NULL, NULL );
+	ri.Printf( PRINT_ALL, "unreal picture launched: %s\n", narrow );
+}
+
+static void UE_NoteConnectMiss( void ) {
+	ue_connectMisses++;
+	if ( ue_connectMisses == 1 ) {
+		UE_LaunchPicture();
+	}
+}
+
 static void UE_TryConnect( void ) {
 	SOCKET s;
 	struct sockaddr_in addr;
@@ -214,11 +427,13 @@ static void UE_TryConnect( void ) {
 	tv.tv_usec = 50000;
 	if ( select( 0, NULL, &wset, NULL, &tv ) <= 0 ) {
 		closesocket( s );
+		UE_NoteConnectMiss();
 		return;
 	}
 	getsockopt( s, SOL_SOCKET, SO_ERROR, (char *)&soerr, &solen );
 	if ( soerr != 0 ) {
 		closesocket( s );
+		UE_NoteConnectMiss();
 		return;
 	}
 	nb = 0;
@@ -247,12 +462,14 @@ static void UE_InitWindow( glconfig_t *config ) {
 		ri.Error( ERR_FATAL, "SDL_Init failed: %s", SDL_GetError() );
 	}
 	if ( !ue_window ) {
-		ue_window = SDL_CreateWindow( "ioquake3 unreal spike — picture is on port 27971",
-			SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, ue_winW, ue_winH, SDL_WINDOW_SHOWN );
+		/* The Unreal picture is the window the player sees. This one exists
+		   so IN_Init has a window, and stays hidden. */
+		ue_window = SDL_CreateWindow( "ioquake3 unreal",
+			SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, ue_winW, ue_winH, SDL_WINDOW_HIDDEN );
 		if ( !ue_window ) {
 			ri.Error( ERR_FATAL, "SDL_CreateWindow failed: %s", SDL_GetError() );
 		}
-		ue_draw = SDL_CreateRenderer( ue_window, -1, SDL_RENDERER_SOFTWARE );
+		SDL_HideWindow( ue_window );
 		ri.IN_Init( ue_window );
 	}
 	memset( config, 0, sizeof( *config ) );
@@ -269,7 +486,7 @@ static void UE_InitWindow( glconfig_t *config ) {
 	config->isFullscreen = qfalse;
 	Q_strncpyz( config->renderer_string, "unreal spike", sizeof( config->renderer_string ) );
 	Q_strncpyz( config->vendor_string, "ioquake3", sizeof( config->vendor_string ) );
-	Q_strncpyz( config->version_string, "phase0", sizeof( config->version_string ) );
+	Q_strncpyz( config->version_string, "phase1", sizeof( config->version_string ) );
 }
 
 static void UE_Shutdown( qboolean destroyWindow ) {
@@ -462,6 +679,10 @@ static void UE_RenderScene( const refdef_t *fd ) {
 		if ( ent->reType != RT_MODEL ) {
 			continue;
 		}
+		/* View weapons and mirror-only bodies have no first-person depth yet. */
+		if ( ent->renderfx & ( RF_FIRST_PERSON | RF_THIRD_PERSON ) ) {
+			continue;
+		}
 		model = UE_ByHandle( ent->hModel );
 		if ( !model || !model->hasMesh ) {
 			continue;
@@ -509,6 +730,10 @@ static void UE_RenderScene( const refdef_t *fd ) {
 
 static void UE_BeginFrame( stereoFrame_t stereoFrame ) {
 	(void)stereoFrame;
+#ifdef _WIN32
+	UE_ReadInput();
+	UE_TryConnect();
+#endif
 	if ( ue_draw ) {
 		SDL_SetRenderDrawColor( ue_draw, 18, 22, 28, 255 );
 		SDL_RenderClear( ue_draw );

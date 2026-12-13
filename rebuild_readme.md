@@ -44,7 +44,7 @@ On this machine those workloads are installed: Desktop development with C++, .NE
 
 ## Phase 0
 
-`renderer_unreal.dll` is a normal refexport (`cl_renderer unreal`). It keeps a throwaway SDL window so the client still owns input. Each frame it sends the camera, the world mesh, one inline model, and one player family to `127.0.0.1:27971`.
+`renderer_unreal.dll` is a normal refexport (`cl_renderer unreal`). ioquake3 keeps the simulation. On Windows it launches the Unreal picture and hides its own SDL window. Mouse and keys in the Unreal window are sent back on the same socket. Each frame it sends the camera, the world mesh, one inline model, and one player family to `127.0.0.1:27971`. View weapons and mirror-only bodies are not drawn yet.
 
 The listener draws the picture. Two listeners exist and they use the same port, so run only one:
 
@@ -53,7 +53,7 @@ The listener draws the picture. Two listeners exist and they use the same port, 
 
 ### What the spike publishes
 
-Protocol version 1, little-endian, scale 2.54 (one Quake unit is one inch). Each packet is `uint32 byteCount` plus a payload. Payload types are hello (1), mesh (2), and frame (3). Caps are 128 entities and 32 lights. Definitions are in `code/renderer_unreal/ue_proto.h`.
+Protocol version 1, little-endian, scale 2.54 (one Quake unit is one inch). Each packet is `uint32 byteCount` plus a payload. Payload types are hello (1), mesh (2), and frame (3), from ioquake3 to the picture. Input (4) comes back the other way: a key, a mouse delta, or a character. Caps are 128 entities and 32 lights. Definitions are in `code/renderer_unreal/ue_proto.h`. `ue_spawn 1` launches the picture. `ue_editor` and `ue_project` override the editor exe and the `.uproject` when they are not found from the registry and the repo layout.
 
 Meshes come from BSP draw surfaces. Indexes are local to each surface. Nodraw and flares are skipped. Patches are tessellated at level 4. Inline brush vertices stay in the space the file stored them in. The entity origin and axis are the same transform Quake applies. The world model `*0` is drawn at the identity and is not sent again as an entity.
 
@@ -97,4 +97,4 @@ build-spike\Release\ioquake3.exe +set fs_basepath "D:\SteamLibrary\steamapps\com
 
 The renderer retries the port about once a second, so the listener can start second. The client log should contain `unreal spike: maps/q3dm2.bsp world 27826 verts, door *1 24 verts` and one `unreal spike connected` line.
 
-UE picture: open `misc/ue_spike/Ioq3Spike/Ioq3Spike.uproject` with the 5.9 install at `D:\Unreal Engine\UE_5.9`, or launch `UnrealEditor.exe` on that file with `-game -windowed`. Leave `ue_spike_view` closed. The game mode spawns `ASpikeReceiver`, which binds the same port. Auto exposure is off. The startup map is `/Engine/Maps/Entry`, and template static meshes in that level are destroyed so they do not cover the Quake geometry. World, door, and player materials are unlit. The world is tinted by face normal so a hall is not one flat color. A checked `q3dm2` run showed the gothic halls, the Uriel meshes, and door `*1` sliding when the player touched it.
+One window: run ioquake3 and leave `ue_spike_view` closed. The renderer starts `UnrealEditor.exe -game` on `misc/ue_spike/Ioq3Spike/Ioq3Spike.uproject` and hides the SDL window. Click the Ioq3Spike window and walk with WASD and the mouse. The game mode spawns `ASpikeReceiver`, which binds the same port. Auto exposure is off. The startup map is `/Engine/Maps/Entry`, and template static meshes in that level are destroyed so they do not cover the Quake geometry. World, door, and player materials are unlit. The world is tinted by face normal so a hall is not one flat color. A checked `q3dm2` run showed the gothic halls, and walking in that window moved the camera.

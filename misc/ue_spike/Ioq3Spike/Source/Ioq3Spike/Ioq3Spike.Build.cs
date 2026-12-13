@@ -13,7 +13,8 @@ public class Ioq3Spike : ModuleRules
 			"Engine",
 			"ProceduralMeshComponent",
 			"Sockets",
-			"Networking"
+			"Networking",
+			"InputCore"
 		});
 	}
 }

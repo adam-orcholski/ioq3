@@ -5,7 +5,9 @@
 #include "Engine/DirectionalLight.h"
 #include "Engine/StaticMeshActor.h"
 #include "EngineUtils.h"
+#include "Engine/GameViewportClient.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerInput.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionVertexColor.h"
@@ -189,6 +191,37 @@ void ASpikeReceiver::BeginPlay()
 			It->Destroy();
 		}
 	}
+	const FKey Letters[] = {
+		EKeys::A, EKeys::B, EKeys::C, EKeys::D, EKeys::E, EKeys::F, EKeys::G, EKeys::H,
+		EKeys::I, EKeys::J, EKeys::K, EKeys::L, EKeys::M, EKeys::N, EKeys::O, EKeys::P,
+		EKeys::Q, EKeys::R, EKeys::S, EKeys::T, EKeys::U, EKeys::V, EKeys::W, EKeys::X,
+		EKeys::Y, EKeys::Z
+	};
+	for (int32 i = 0; i < UE_ARRAY_COUNT(Letters); ++i)
+	{
+		AddWatch(Letters[i], 'a' + i, 'a' + i);
+	}
+	const FKey Digits[] = {
+		EKeys::Zero, EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four,
+		EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::Eight, EKeys::Nine
+	};
+	for (int32 i = 0; i < UE_ARRAY_COUNT(Digits); ++i)
+	{
+		AddWatch(Digits[i], '0' + i, '0' + i);
+	}
+	AddWatch(EKeys::SpaceBar, 32, ' ');
+	AddWatch(EKeys::Tab, 9, 0);
+	AddWatch(EKeys::Enter, 13, 13);
+	AddWatch(EKeys::Escape, 27, 0);
+	AddWatch(EKeys::BackSpace, 127, 0);
+	AddWatch(EKeys::Up, 132, 0);
+	AddWatch(EKeys::Down, 133, 0);
+	AddWatch(EKeys::Left, 134, 0);
+	AddWatch(EKeys::Right, 135, 0);
+	AddWatch(EKeys::Tilde, 371, '`');
+	AddWatch(EKeys::LeftMouseButton, 178, 0);
+	AddWatch(EKeys::RightMouseButton, 179, 0);
+	AddWatch(EKeys::MiddleMouseButton, 180, 0);
 	Listen();
 }
 
@@ -555,6 +588,197 @@ void ASpikeReceiver::ApplyFrame()
 	}
 }
 
+void ASpikeReceiver::AddWatch(const FKey& Key, int32 Quake, int32 Char)
+{
+	FWatchKey Watch;
+	Watch.Key = Key;
+	Watch.Quake = Quake;
+	Watch.Char = Char;
+	WatchKeys.Add(Watch);
+}
+
+void ASpikeReceiver::ResetKeys()
+{
+	bShiftDown = false;
+	bCtrlDown = false;
+	bAltDown = false;
+	MouseWarmup = 0;
+	for (FWatchKey& Watch : WatchKeys)
+	{
+		Watch.bDown = false;
+	}
+}
+
+void ASpikeReceiver::SendRaw(const uint8* Payload, int32 Len)
+{
+	if (!ClientSocket || !Payload || Len <= 0)
+	{
+		return;
+	}
+	TArray<uint8> Buf;
+	Buf.SetNumUninitialized(4 + Len);
+	Buf[0] = (uint8)(Len & 255);
+	Buf[1] = (uint8)((Len >> 8) & 255);
+	Buf[2] = (uint8)((Len >> 16) & 255);
+	Buf[3] = (uint8)((Len >> 24) & 255);
+	FMemory::Memcpy(Buf.GetData() + 4, Payload, (SIZE_T)Len);
+	int32 Sent = 0;
+	ClientSocket->Send(Buf.GetData(), Buf.Num(), Sent);
+}
+
+void ASpikeReceiver::SendKey(int32 Key, bool bDown)
+{
+	uint8 Payload[8] = {};
+	Payload[0] = 4;
+	Payload[4] = 1;
+	Payload[5] = (uint8)(Key & 255);
+	Payload[6] = (uint8)((Key >> 8) & 255);
+	Payload[7] = bDown ? 1 : 0;
+	SendRaw(Payload, 8);
+}
+
+void ASpikeReceiver::SendMouse(int32 DX, int32 DY)
+{
+	if (DX == 0 && DY == 0)
+	{
+		return;
+	}
+	DX = FMath::Clamp(DX, -32768, 32767);
+	DY = FMath::Clamp(DY, -32768, 32767);
+	const uint16 UX = (uint16)(int16)DX;
+	const uint16 UY = (uint16)(int16)DY;
+	uint8 Payload[9] = {};
+	Payload[0] = 4;
+	Payload[4] = 2;
+	Payload[5] = (uint8)(UX & 255);
+	Payload[6] = (uint8)((UX >> 8) & 255);
+	Payload[7] = (uint8)(UY & 255);
+	Payload[8] = (uint8)((UY >> 8) & 255);
+	SendRaw(Payload, 9);
+}
+
+void ASpikeReceiver::SendChar(int32 Code)
+{
+	if (Code <= 0)
+	{
+		return;
+	}
+	uint8 Payload[7] = {};
+	Payload[0] = 4;
+	Payload[4] = 3;
+	Payload[5] = (uint8)(Code & 255);
+	Payload[6] = (uint8)((Code >> 8) & 255);
+	SendRaw(Payload, 7);
+}
+
+void ASpikeReceiver::CaptureInput()
+{
+	UWorld* World = GetWorld();
+	APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (!PC || bInputReady)
+	{
+		return;
+	}
+	FInputModeGameOnly Mode;
+	Mode.SetConsumeCaptureMouseDown(true);
+	PC->SetInputMode(Mode);
+	PC->bShowMouseCursor = false;
+	if (UGameViewportClient* Viewport = World->GetGameViewport())
+	{
+		Viewport->SetMouseCaptureMode(EMouseCaptureMode::CapturePermanently_IncludingInitialMouseDown);
+		Viewport->SetHideCursorDuringCapture(true);
+		Viewport->SetMouseLockMode(EMouseLockMode::LockOnCapture);
+	}
+	if (!PC->PlayerInput)
+	{
+		return;
+	}
+	FInputAxisProperties Props;
+	if (PC->PlayerInput->GetAxisProperties(EKeys::MouseX, Props))
+	{
+		Props.Sensitivity = 1.f;
+		Props.Exponent = 1.f;
+		Props.bInvert = false;
+		PC->PlayerInput->SetAxisProperties(EKeys::MouseX, Props);
+	}
+	if (PC->PlayerInput->GetAxisProperties(EKeys::MouseY, Props))
+	{
+		Props.Sensitivity = 1.f;
+		Props.Exponent = 1.f;
+		Props.bInvert = false;
+		PC->PlayerInput->SetAxisProperties(EKeys::MouseY, Props);
+	}
+	bInputReady = true;
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: mouse and keys in this window"));
+}
+
+void ASpikeReceiver::SendInput()
+{
+	UWorld* World = GetWorld();
+	APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (!PC || !ClientSocket)
+	{
+		return;
+	}
+
+	auto Edge = [this](bool bNow, bool& bWas, int32 Key, int32 CharCode)
+	{
+		if (bNow == bWas)
+		{
+			return;
+		}
+		SendKey(Key, bNow);
+		if (bNow && CharCode > 0)
+		{
+			int32 Code = CharCode;
+			if (bShiftDown && Code >= 'a' && Code <= 'z')
+			{
+				Code = Code - 'a' + 'A';
+			}
+			SendChar(Code);
+		}
+		bWas = bNow;
+	};
+
+	const bool bShift = PC->IsInputKeyDown(EKeys::LeftShift) || PC->IsInputKeyDown(EKeys::RightShift);
+	const bool bCtrl = PC->IsInputKeyDown(EKeys::LeftControl) || PC->IsInputKeyDown(EKeys::RightControl);
+	const bool bAlt = PC->IsInputKeyDown(EKeys::LeftAlt) || PC->IsInputKeyDown(EKeys::RightAlt);
+	Edge(bShift, bShiftDown, 138, 0);
+	Edge(bCtrl, bCtrlDown, 137, 0);
+	Edge(bAlt, bAltDown, 136, 0);
+	for (FWatchKey& Watch : WatchKeys)
+	{
+		Edge(PC->IsInputKeyDown(Watch.Key), Watch.bDown, Watch.Quake, Watch.Char);
+	}
+	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollUp))
+	{
+		SendKey(184, true);
+		SendKey(184, false);
+	}
+	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollDown))
+	{
+		SendKey(183, true);
+		SendKey(183, false);
+	}
+
+	float DX = 0.f;
+	float DY = 0.f;
+	PC->GetInputMouseDelta(DX, DY);
+	/* The capture recenter and a window move dump a huge delta on the first
+	   ticks. Drain those, then cap one frame so a focus jump cannot flip the
+	   view to the ceiling. */
+	if (MouseWarmup < 8)
+	{
+		MouseWarmup++;
+		return;
+	}
+	DX = FMath::Clamp(DX, -150.f, 150.f);
+	DY = FMath::Clamp(DY, -150.f, 150.f);
+	/* MouseY from the viewport is positive when the cursor moves down, which
+	   is the same sign Quake uses for pitch. */
+	SendMouse(FMath::RoundToInt(DX), FMath::RoundToInt(DY));
+}
+
 void ASpikeReceiver::DropClient()
 {
 	if (ClientSocket)
@@ -563,6 +787,7 @@ void ASpikeReceiver::DropClient()
 		ClientSocket = nullptr;
 	}
 	Inbox.Reset();
+	ResetKeys();
 	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: renderer disconnected"));
 }
 
@@ -642,4 +867,6 @@ void ASpikeReceiver::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	Poll();
+	CaptureInput();
+	SendInput();
 }

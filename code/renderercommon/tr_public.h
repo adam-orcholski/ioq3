@@ -180,6 +180,10 @@ typedef struct {
 	void	(*Sys_GLimpSafeInit)( void );
 	void	(*Sys_GLimpInit)( void );
 	qboolean (*Sys_LowPhysicalMemory)( void );
+
+	/* Optional. The Unreal picture posts key and mouse events here.
+	   type is sysEventType_t. Renderers that do not forward input leave this NULL. */
+	void	(*Com_QueueEvent)( int time, int type, int value, int value2, int ptrLength, void *ptr );
 } refimport_t;
 
 
