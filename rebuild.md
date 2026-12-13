@@ -326,7 +326,9 @@ build-spike\Release\ioquake3.exe +set fs_basepath "D:\SteamLibrary\steamapps\com
 
 ## Phase 1 status
 
-The host has started. ioquake3 still simulates. On Windows `renderer_unreal` launches the UE 5.9 picture, hides the SDL window, and reads mouse and keys from that window back into `Com_QueueEvent`. The picture is the only window. A checked `q3dm2` run connected, showed the halls in first person, and moved the camera when the Unreal window received walk and look. View weapons, the HUD, cinematics, and dynamic lights are still later host work. The map porter is phase 2.
+The host has started. ioquake3 still simulates. On Windows `renderer_unreal` launches the UE 5.9 picture, hides the SDL window, and reads mouse and keys from that window back into `Com_QueueEvent`. The picture is the only window. A checked `q3dm2` run connected, showed the halls in first person, and moved the camera when the Unreal window received walk and look.
+
+2D draws are recorded after that 3D scene and sent at the end of the frame. `gfx` images (TGA, PNG, and JPEG, or the first `map` in a shader script) are uploaded once. The picture draws those stretch pics with alpha in the 1280x720 virtual window, on top of the halls. A missing image is skipped, so an untextured quad does not cover the world. View weapons, cinematics, and dynamic lights are still later host work. The map porter is phase 2.
 
 Rough total for a faithful visual host of stock Arena, converted meshes, Lumen, old HUD: on the order of 8 to 12 person-months of engineering and technical art, plus 2 to 4 person-months of environment cleanup. A true model remaster is additional character art, not additional engine work.
 

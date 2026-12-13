@@ -164,7 +164,8 @@ static int UE_Parse( const unsigned char *buf, int len ) {
 	if ( type == UE_MSG_FRAME ) {
 		return 1;
 	}
-	return -1;
+	/* Image and quad packets are for the Unreal picture. Ignore them. */
+	return 1;
 }
 
 static void UE_ParseFrame( const unsigned char *buf, int len, ueFrame_t *frame ) {

@@ -1,10 +1,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/Texture2D.h"
 #include "GameFramework/Actor.h"
 #include "InputCoreTypes.h"
 #include "SpikeReceiver.generated.h"
 
+class AHUD;
 class UCameraComponent;
 class UMaterialInterface;
 class UProceduralMeshComponent;
@@ -26,6 +28,9 @@ public:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaSeconds) override;
+
+	/* 2D stretch pics for this frame. CanvasW and CanvasH are the real view size. */
+	void DrawQuads(AHUD* Hud, float CanvasW, float CanvasH) const;
 
 private:
 	struct FSpikeMesh
@@ -51,6 +56,20 @@ private:
 		int32 Quake = 0;
 		int32 Char = 0;
 		bool bDown = false;
+	};
+
+	struct FSpikeQuad
+	{
+		float X = 0.f;
+		float Y = 0.f;
+		float W = 0.f;
+		float H = 0.f;
+		float S1 = 0.f;
+		float T1 = 0.f;
+		float S2 = 1.f;
+		float T2 = 1.f;
+		FLinearColor Color = FLinearColor::White;
+		int32 Handle = 0;
 	};
 
 	bool Listen();
@@ -109,6 +128,13 @@ private:
 	bool bAltDown = false;
 	int32 MouseWarmup = 0;
 	TArray<FWatchKey> WatchKeys;
+	TArray<FSpikeQuad> Quads;
+	float QuadVidW = 1280.f;
+	float QuadVidH = 720.f;
+	bool bLoggedQuads = false;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UTexture2D>> Images;
 
 	void DropClient();
 };

@@ -6,6 +6,8 @@
 #include "Engine/StaticMeshActor.h"
 #include "EngineUtils.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/Texture2D.h"
+#include "GameFramework/HUD.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerInput.h"
 #include "Materials/Material.h"
@@ -23,7 +25,45 @@ namespace
 	constexpr uint32 MsgHello = 1;
 	constexpr uint32 MsgMesh = 2;
 	constexpr uint32 MsgFrame = 3;
+	constexpr uint32 MsgImage = 5;
+	constexpr uint32 MsgQuads = 6;
 	constexpr int32 NameMax = 64;
+
+	UTexture2D* MakeRgbaTexture(UObject* Outer, int32 W, int32 H, const uint8* Rgba)
+	{
+		if (!Outer || !Rgba || W < 1 || H < 1)
+		{
+			return nullptr;
+		}
+		UTexture2D* Tex = UTexture2D::CreateTransient(W, H, PF_B8G8R8A8);
+		if (!Tex)
+		{
+			return nullptr;
+		}
+		Tex->SRGB = false;
+		Tex->CompressionSettings = TC_VectorDisplacementmap;
+		Tex->Filter = TF_Bilinear;
+		Tex->AddressX = TA_Clamp;
+		Tex->AddressY = TA_Clamp;
+		Tex->NeverStream = true;
+		FTexturePlatformData* Platform = Tex->GetPlatformData();
+		if (!Platform || Platform->Mips.Num() < 1)
+		{
+			return nullptr;
+		}
+		uint8* Dst = static_cast<uint8*>(Platform->Mips[0].BulkData.Lock(LOCK_READ_WRITE));
+		const int32 N = W * H;
+		for (int32 i = 0; i < N; i++)
+		{
+			Dst[i * 4 + 0] = Rgba[i * 4 + 2];
+			Dst[i * 4 + 1] = Rgba[i * 4 + 1];
+			Dst[i * 4 + 2] = Rgba[i * 4 + 0];
+			Dst[i * 4 + 3] = Rgba[i * 4 + 3];
+		}
+		Platform->Mips[0].BulkData.Unlock();
+		Tex->UpdateResource();
+		return Tex;
+	}
 
 	void FinishUnlit(UMaterial* Material, UMaterialExpression* Emissive)
 	{
@@ -451,6 +491,85 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 		}
 		return;
 	}
+	if (Type == MsgImage)
+	{
+		const uint32 Handle = ReadU32(P, End, Ok);
+		const uint16 W = ReadU16(P, End, Ok);
+		const uint16 H = ReadU16(P, End, Ok);
+		if (!Ok || Handle == 0 || Handle > 4096 || W < 1 || H < 1 || W > 2048 || H > 2048)
+		{
+			return;
+		}
+		const int64 Bytes = (int64)W * (int64)H * 4;
+		if (P + Bytes != End)
+		{
+			return;
+		}
+		UTexture2D* Tex = MakeRgbaTexture(this, (int32)W, (int32)H, P);
+		if (!Tex)
+		{
+			return;
+		}
+		if (Images.Num() <= (int32)Handle)
+		{
+			Images.SetNum((int32)Handle + 1);
+		}
+		Images[Handle] = Tex;
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: image %u %dx%d"), Handle, W, H);
+		return;
+	}
+	if (Type == MsgQuads)
+	{
+		const uint16 Count = ReadU16(P, End, Ok);
+		const uint16 VidW = ReadU16(P, End, Ok);
+		const uint16 VidH = ReadU16(P, End, Ok);
+		if (!Ok || Count > 2048 || VidW < 1 || VidH < 1)
+		{
+			return;
+		}
+		if (P + (int64)Count * 40 != End)
+		{
+			return;
+		}
+		TArray<FSpikeQuad> Next;
+		Next.Reserve(Count);
+		for (uint16 i = 0; i < Count; i++)
+		{
+			FSpikeQuad Quad;
+			Quad.X = ReadF32(P, End, Ok);
+			Quad.Y = ReadF32(P, End, Ok);
+			Quad.W = ReadF32(P, End, Ok);
+			Quad.H = ReadF32(P, End, Ok);
+			Quad.S1 = ReadF32(P, End, Ok);
+			Quad.T1 = ReadF32(P, End, Ok);
+			Quad.S2 = ReadF32(P, End, Ok);
+			Quad.T2 = ReadF32(P, End, Ok);
+			const uint8 R = Ok && P < End ? *P++ : 0;
+			const uint8 G = Ok && P < End ? *P++ : 0;
+			const uint8 B = Ok && P < End ? *P++ : 0;
+			const uint8 A = Ok && P < End ? *P++ : 0;
+			const uint32 Handle = ReadU32(P, End, Ok);
+			Quad.Color = FLinearColor(R / 255.f, G / 255.f, B / 255.f, A / 255.f);
+			Quad.Handle = (int32)Handle;
+			if (Ok && A > 0 && Quad.W != 0.f && Quad.H != 0.f)
+			{
+				Next.Add(Quad);
+			}
+		}
+		if (!Ok)
+		{
+			return;
+		}
+		Quads = MoveTemp(Next);
+		QuadVidW = (float)VidW;
+		QuadVidH = (float)VidH;
+		if (!bLoggedQuads && Quads.Num() > 0)
+		{
+			bLoggedQuads = true;
+			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: quads %d"), Quads.Num());
+		}
+		return;
+	}
 	if (Type != MsgFrame)
 	{
 		return;
@@ -515,6 +634,35 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 	}
 	Ents = MoveTemp(Next);
 	ApplyFrame();
+}
+
+void ASpikeReceiver::DrawQuads(AHUD* Hud, float CanvasW, float CanvasH) const
+{
+	if (!Hud || CanvasW < 1.f || CanvasH < 1.f || QuadVidW < 1.f || QuadVidH < 1.f)
+	{
+		return;
+	}
+	const float ScaleX = CanvasW / QuadVidW;
+	const float ScaleY = CanvasH / QuadVidH;
+	for (const FSpikeQuad& Quad : Quads)
+	{
+		if (!Images.IsValidIndex(Quad.Handle) || !Images[Quad.Handle])
+		{
+			continue;
+		}
+		Hud->DrawTexture(
+			Images[Quad.Handle],
+			Quad.X * ScaleX,
+			Quad.Y * ScaleY,
+			Quad.W * ScaleX,
+			Quad.H * ScaleY,
+			Quad.S1,
+			Quad.T1,
+			Quad.S2 - Quad.S1,
+			Quad.T2 - Quad.T1,
+			Quad.Color,
+			BLEND_Translucent);
+	}
 }
 
 void ASpikeReceiver::ApplyFrame()

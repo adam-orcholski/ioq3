@@ -53,7 +53,7 @@ The listener draws the picture. Two listeners exist and they use the same port, 
 
 ### What the spike publishes
 
-Protocol version 1, little-endian, scale 2.54 (one Quake unit is one inch). Each packet is `uint32 byteCount` plus a payload. Payload types are hello (1), mesh (2), and frame (3), from ioquake3 to the picture. Input (4) comes back the other way: a key, a mouse delta, or a character. Caps are 128 entities and 32 lights. Definitions are in `code/renderer_unreal/ue_proto.h`. `ue_spawn 1` launches the picture. `ue_editor` and `ue_project` override the editor exe and the `.uproject` when they are not found from the registry and the repo layout.
+Protocol version 1, little-endian, scale 2.54 (one Quake unit is one inch). Each packet is `uint32 byteCount` plus a payload. Payload types are hello (1), mesh (2), and frame (3), from ioquake3 to the picture. Input (4) comes back the other way: a key, a mouse delta, or a character. Image (5) is one RGBA picture, and quads (6) are that frame's 2D stretch pics. Caps are 128 entities and 32 lights. Definitions are in `code/renderer_unreal/ue_proto.h`. `ue_spawn 1` launches the picture. `ue_editor` and `ue_project` override the editor exe and the `.uproject` when they are not found from the registry and the repo layout.
 
 Meshes come from BSP draw surfaces. Indexes are local to each surface. Nodraw and flares are skipped. Patches are tessellated at level 4. Inline brush vertices stay in the space the file stored them in. The entity origin and axis are the same transform Quake applies. The world model `*0` is drawn at the identity and is not sent again as an entity.
 
@@ -61,7 +61,7 @@ The UE receiver converts a point `(x, y, z)` to `(x, -y, z) * 2.54`. After that 
 
 Player meshes are MD3 frame 0 on the convert path, not a skeleton. The spike latches the first `models/players/<name>/` family and accepts `lower`, `upper`, and `head` for that family. Tags are still lerped inside the renderer. A live `q3dm2` run sent Uriel `lower.md3` (261 verts) and `upper.md3` (265 verts). The default head model is Sarge, a different family, so the head was not sent.
 
-There are no textures, no HUD, no shader scripts, and no lightmaps in this phase. World, door, and player are flat colors. Dynamic lights are in the packet and unused by the C viewer.
+World, door, and player meshes are still flat colors. There are no lightmaps. Dynamic lights are in the frame packet and unused by the picture. 2D pictures are separate: shader scripts and TGA, PNG, and JPEG files become image packets, and the stretch pics drawn after the 3D scene become a quad packet. The Unreal HUD draws those quads with alpha. The C viewer ignores image and quad packets.
 
 ### Maps
 
@@ -86,13 +86,13 @@ cmake --build build-spike --target ue_spike_view renderer_unreal ioquake3
 
 ### Run
 
-Give the game its own home directory so it does not write `baseq3` into your user profile.
+Give the game its own home directory so it does not write `baseq3` into your user profile. Leave that directory without a `q3config.cfg` so the test uses `default.cfg` from `pak0` (WASD, mouse look, stock binds). A copied config overrides those binds. `+set cl_renderer unreal` still selects the picture.
 
 C picture:
 
 ```
 build-spike\Release\ue_spike_view.exe
-build-spike\Release\ioquake3.exe +set fs_basepath "D:\SteamLibrary\steamapps\common\Quake 3 Arena" +set fs_homepath "%TEMP%\ioq3-spike\home" +set cl_renderer unreal +set sv_pure 0 +set s_initsound 0 +set r_fullscreen 0 +devmap q3dm2
+build-spike\Release\ioquake3.exe +set fs_basepath "D:\SteamLibrary\steamapps\common\Quake 3 Arena" +set fs_homepath "%TEMP%\ioq3-spike\home-default" +set cl_renderer unreal +set sv_pure 0 +set s_initsound 0 +set r_fullscreen 0 +devmap q3dm2
 ```
 
 The renderer retries the port about once a second, so the listener can start second. The client log should contain `unreal spike: maps/q3dm2.bsp world 27826 verts, door *1 24 verts` and one `unreal spike connected` line.

@@ -72,6 +72,47 @@ static vec3_t ue_lightOrg[MAX_DLIGHTS];
 static vec3_t ue_lightColor[MAX_DLIGHTS];
 static float ue_lightRadius[MAX_DLIGHTS];
 
+#define UE_MAX_SHADERS 512
+#define UE_MAX_QUADS 2048
+#define UE_MAX_IMAGE 2048
+
+typedef struct ueShader_s {
+	char		name[MAX_QPATH];
+	qboolean	loaded;
+	qboolean	sent;
+	qboolean	missing;
+	int		w;
+	int		h;
+	byte		*rgba;
+} ueShader_t;
+
+typedef struct ueQuad_s {
+	float		x, y, w, h;
+	float		s1, t1, s2, t2;
+	byte		rgba[4];
+	unsigned	handle;
+} ueQuad_t;
+
+static ueShader_t ue_shaders[UE_MAX_SHADERS];
+static int ue_numShaders;
+static ueQuad_t ue_quads[UE_MAX_QUADS];
+static int ue_numQuads;
+static float ue_rgba[4] = { 1, 1, 1, 1 };
+static char *ue_shaderText;
+static int ue_shaderTextLen;
+
+void R_LoadJPG( const char *filename, byte **pic, int *width, int *height );
+void R_LoadPNG( const char *filename, byte **pic, int *width, int *height );
+void R_LoadTGA( const char *filename, byte **pic, int *width, int *height );
+
+static void UE_FreeShaders( void );
+static void UE_SendQuads( void );
+#ifdef _WIN32
+static int UE_SendRaw( const unsigned char *data, int len );
+static void UE_SendPacket( unsigned char *pkt, int len );
+static void UE_ResendImages( void );
+#endif
+
 static void UE_FreeModels( void ) {
 	int i;
 	for ( i = 0; i < ue_numModels; i++ ) {
@@ -181,6 +222,7 @@ static void UE_ResendMeshes( void ) {
 		ue_models[i].sent = qfalse;
 		UE_SendMesh( &ue_models[i] );
 	}
+	UE_ResendImages();
 }
 
 static unsigned UE_RxU32( const unsigned char *p ) {
@@ -492,6 +534,7 @@ static void UE_InitWindow( glconfig_t *config ) {
 static void UE_Shutdown( qboolean destroyWindow ) {
 	UE_CloseSock();
 	UE_FreeModels();
+	UE_FreeShaders();
 	if ( destroyWindow ) {
 		if ( ue_draw ) {
 			SDL_DestroyRenderer( ue_draw );
@@ -507,6 +550,7 @@ static void UE_Shutdown( qboolean destroyWindow ) {
 
 static void UE_BeginRegistration( glconfig_t *config ) {
 	UE_FreeModels();
+	UE_FreeShaders();
 	UE_InitWindow( config );
 	ri.Printf( PRINT_ALL, "----- unreal spike renderer -----\n" );
 }
@@ -525,9 +569,500 @@ static void UE_ClearScene( void ) {
 static void UE_NoPoly( qhandle_t hShader, int numVerts, const polyVert_t *verts, int num ) {
 	(void)hShader; (void)numVerts; (void)verts; (void)num;
 }
-static void UE_NoColor( const float *rgba ) { (void)rgba; }
-static void UE_NoPic( float x, float y, float w, float h, float s1, float t1, float s2, float t2, qhandle_t hShader ) {
-	(void)x; (void)y; (void)w; (void)h; (void)s1; (void)t1; (void)s2; (void)t2; (void)hShader;
+static void UE_PutU16( unsigned char *p, unsigned v ) {
+	p[0] = (unsigned char)( v & 255 );
+	p[1] = (unsigned char)( ( v >> 8 ) & 255 );
+}
+
+static void UE_PutU32( unsigned char *p, unsigned v ) {
+	p[0] = (unsigned char)( v & 255 );
+	p[1] = (unsigned char)( ( v >> 8 ) & 255 );
+	p[2] = (unsigned char)( ( v >> 16 ) & 255 );
+	p[3] = (unsigned char)( ( v >> 24 ) & 255 );
+}
+
+static void UE_PutF32( unsigned char *p, float v ) {
+	unsigned u;
+	memcpy( &u, &v, 4 );
+	UE_PutU32( p, u );
+}
+
+static byte UE_ColorByte( float c ) {
+	if ( c < 0.0f ) {
+		c = 0.0f;
+	}
+	if ( c > 1.0f ) {
+		c = 1.0f;
+	}
+	return (byte)( c * 255.0f + 0.5f );
+}
+
+static void UE_FreeShaders( void ) {
+	int i;
+	for ( i = 0; i < ue_numShaders; i++ ) {
+		if ( ue_shaders[i].rgba ) {
+			ri.Free( ue_shaders[i].rgba );
+		}
+	}
+	memset( ue_shaders, 0, sizeof( ue_shaders ) );
+	ue_numShaders = 0;
+	ue_numQuads = 0;
+	ue_rgba[0] = ue_rgba[1] = ue_rgba[2] = ue_rgba[3] = 1.0f;
+	if ( ue_shaderText ) {
+		free( ue_shaderText );
+		ue_shaderText = NULL;
+		ue_shaderTextLen = 0;
+	}
+}
+
+static const char *UE_Lex( const char *p, const char *end, char *out, int outSize ) {
+	int n = 0;
+	out[0] = '\0';
+	while ( p < end ) {
+		if ( *p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' ) {
+			p++;
+			continue;
+		}
+		if ( p + 1 < end && p[0] == '/' && p[1] == '/' ) {
+			while ( p < end && *p != '\n' ) {
+				p++;
+			}
+			continue;
+		}
+		if ( p + 1 < end && p[0] == '/' && p[1] == '*' ) {
+			p += 2;
+			while ( p + 1 < end && !( p[0] == '*' && p[1] == '/' ) ) {
+				p++;
+			}
+			if ( p + 1 < end ) {
+				p += 2;
+			}
+			continue;
+		}
+		break;
+	}
+	if ( p >= end ) {
+		return p;
+	}
+	if ( *p == '"' ) {
+		p++;
+		while ( p < end && *p != '"' ) {
+			if ( n < outSize - 1 ) {
+				out[n++] = *p;
+			}
+			p++;
+		}
+		if ( p < end && *p == '"' ) {
+			p++;
+		}
+		out[n] = '\0';
+		return p;
+	}
+	if ( *p == '{' || *p == '}' ) {
+		out[0] = *p;
+		out[1] = '\0';
+		return p + 1;
+	}
+	while ( p < end && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' && *p != '{' && *p != '}' && *p != '"' ) {
+		if ( n < outSize - 1 ) {
+			out[n++] = *p;
+		}
+		p++;
+	}
+	out[n] = '\0';
+	return p;
+}
+
+static void UE_LoadShaderScripts( void ) {
+	int nfiles = 0;
+	int i;
+	int total = 1;
+	char **list;
+	char path[MAX_QPATH];
+	if ( ue_shaderText ) {
+		return;
+	}
+	list = ri.FS_ListFiles( "scripts", ".shader", &nfiles );
+	if ( list ) {
+		for ( i = 0; i < nfiles; i++ ) {
+			void *buf = NULL;
+			long len;
+			if ( !list[i] || !list[i][0] ) {
+				continue;
+			}
+			if ( strchr( list[i], '/' ) || strchr( list[i], '\\' ) ) {
+				Q_strncpyz( path, list[i], sizeof( path ) );
+			} else {
+				Com_sprintf( path, sizeof( path ), "scripts/%s", list[i] );
+			}
+			len = ri.FS_ReadFile( path, &buf );
+			if ( buf && len > 0 && total < 8 * 1024 * 1024 ) {
+				total += (int)len + 1;
+			}
+			if ( buf ) {
+				ri.FS_FreeFile( buf );
+			}
+		}
+	}
+	ue_shaderText = (char *)malloc( (size_t)total );
+	if ( !ue_shaderText ) {
+		if ( list ) {
+			ri.FS_FreeFileList( list );
+		}
+		return;
+	}
+	ue_shaderText[0] = '\0';
+	ue_shaderTextLen = 0;
+	if ( list ) {
+		for ( i = 0; i < nfiles; i++ ) {
+			void *buf = NULL;
+			long len;
+			if ( !list[i] || !list[i][0] ) {
+				continue;
+			}
+			if ( strchr( list[i], '/' ) || strchr( list[i], '\\' ) ) {
+				Q_strncpyz( path, list[i], sizeof( path ) );
+			} else {
+				Com_sprintf( path, sizeof( path ), "scripts/%s", list[i] );
+			}
+			len = ri.FS_ReadFile( path, &buf );
+			if ( buf && len > 0 && ue_shaderTextLen + (int)len + 1 < total ) {
+				memcpy( ue_shaderText + ue_shaderTextLen, buf, (size_t)len );
+				ue_shaderTextLen += (int)len;
+				ue_shaderText[ue_shaderTextLen++] = '\n';
+				ue_shaderText[ue_shaderTextLen] = '\0';
+			}
+			if ( buf ) {
+				ri.FS_FreeFile( buf );
+			}
+		}
+		ri.FS_FreeFileList( list );
+	}
+}
+
+/* First real map in the shader, or the white image when that is all it has. */
+static qboolean UE_FindShaderImage( const char *shaderName, char *image, int imageSize, qboolean *whiteOnly ) {
+	const char *p;
+	const char *end;
+	char tok[128];
+	char name[128];
+	image[0] = '\0';
+	*whiteOnly = qfalse;
+	UE_LoadShaderScripts();
+	if ( !ue_shaderText ) {
+		return qfalse;
+	}
+	p = ue_shaderText;
+	end = ue_shaderText + ue_shaderTextLen;
+	while ( p < end ) {
+		int depth;
+		qboolean match;
+		qboolean sawWhite = qfalse;
+		char found[128];
+		p = UE_Lex( p, end, tok, sizeof( tok ) );
+		if ( !tok[0] ) {
+			break;
+		}
+		if ( tok[0] == '{' || tok[0] == '}' ) {
+			continue;
+		}
+		Q_strncpyz( name, tok, sizeof( name ) );
+		p = UE_Lex( p, end, tok, sizeof( tok ) );
+		if ( tok[0] != '{' ) {
+			continue;
+		}
+		depth = 1;
+		match = !Q_stricmp( name, shaderName );
+		found[0] = '\0';
+		while ( p < end && depth > 0 ) {
+			p = UE_Lex( p, end, tok, sizeof( tok ) );
+			if ( !tok[0] ) {
+				break;
+			}
+			if ( tok[0] == '{' ) {
+				depth++;
+				continue;
+			}
+			if ( tok[0] == '}' ) {
+				depth--;
+				continue;
+			}
+			if ( !match ) {
+				continue;
+			}
+			if ( !Q_stricmp( tok, "map" ) || !Q_stricmp( tok, "clampmap" ) ) {
+				p = UE_Lex( p, end, tok, sizeof( tok ) );
+				if ( tok[0] == '$' ) {
+					if ( !Q_stricmp( tok, "$whiteimage" ) ) {
+						sawWhite = qtrue;
+					}
+				} else if ( !found[0] && tok[0] && tok[0] != '{' ) {
+					Q_strncpyz( found, tok, sizeof( found ) );
+				}
+			} else if ( !Q_stricmp( tok, "animMap" ) ) {
+				p = UE_Lex( p, end, tok, sizeof( tok ) );
+				p = UE_Lex( p, end, tok, sizeof( tok ) );
+				if ( !found[0] && tok[0] && tok[0] != '$' && tok[0] != '{' ) {
+					Q_strncpyz( found, tok, sizeof( found ) );
+				}
+			}
+		}
+		if ( match ) {
+			if ( found[0] ) {
+				Q_strncpyz( image, found, imageSize );
+				return qtrue;
+			}
+			*whiteOnly = sawWhite;
+			return sawWhite;
+		}
+	}
+	return qfalse;
+}
+
+static byte *UE_LoadOne( const char *path, int *w, int *h ) {
+	byte *pic = NULL;
+	const char *ext = COM_GetExtension( path );
+	*w = 0;
+	*h = 0;
+	if ( !ext || !ext[0] ) {
+		return NULL;
+	}
+	if ( !Q_stricmp( ext, "jpg" ) || !Q_stricmp( ext, "jpeg" ) ) {
+		R_LoadJPG( path, &pic, w, h );
+	} else if ( !Q_stricmp( ext, "png" ) ) {
+		R_LoadPNG( path, &pic, w, h );
+	} else {
+		R_LoadTGA( path, &pic, w, h );
+	}
+	if ( !pic ) {
+		return NULL;
+	}
+	if ( *w < 1 || *h < 1 || *w > UE_MAX_IMAGE || *h > UE_MAX_IMAGE ) {
+		ri.Free( pic );
+		return NULL;
+	}
+	return pic;
+}
+
+static byte *UE_LoadImageFile( const char *name, int *w, int *h ) {
+	char base[MAX_QPATH];
+	char alt[MAX_QPATH];
+	byte *pic;
+	const char *ext;
+	if ( !name || !name[0] ) {
+		return NULL;
+	}
+	ext = COM_GetExtension( name );
+	if ( ext && ext[0] ) {
+		pic = UE_LoadOne( name, w, h );
+		if ( pic ) {
+			return pic;
+		}
+	}
+	COM_StripExtension( name, base, sizeof( base ) );
+	Com_sprintf( alt, sizeof( alt ), "%s.png", base );
+	pic = UE_LoadOne( alt, w, h );
+	if ( pic ) {
+		return pic;
+	}
+	Com_sprintf( alt, sizeof( alt ), "%s.tga", base );
+	pic = UE_LoadOne( alt, w, h );
+	if ( pic ) {
+		return pic;
+	}
+	Com_sprintf( alt, sizeof( alt ), "%s.jpg", base );
+	return UE_LoadOne( alt, w, h );
+}
+
+static void UE_MakeWhite( ueShader_t *shader ) {
+	shader->rgba = (byte *)ri.Malloc( 4 );
+	shader->rgba[0] = shader->rgba[1] = shader->rgba[2] = shader->rgba[3] = 255;
+	shader->w = 1;
+	shader->h = 1;
+	shader->loaded = qtrue;
+	shader->missing = qfalse;
+}
+
+static void UE_LoadShader( ueShader_t *shader ) {
+	char image[128];
+	qboolean whiteOnly = qfalse;
+	byte *pic;
+	int w = 0;
+	int h = 0;
+	if ( shader->loaded ) {
+		return;
+	}
+	shader->loaded = qtrue;
+	if ( !Q_stricmp( shader->name, "white" ) || !Q_stricmp( shader->name, "$whiteimage" ) ) {
+		UE_MakeWhite( shader );
+		return;
+	}
+	if ( UE_FindShaderImage( shader->name, image, sizeof( image ), &whiteOnly ) ) {
+		if ( whiteOnly && !image[0] ) {
+			UE_MakeWhite( shader );
+			return;
+		}
+		pic = UE_LoadImageFile( image, &w, &h );
+	} else {
+		pic = UE_LoadImageFile( shader->name, &w, &h );
+	}
+	if ( !pic ) {
+		shader->missing = qtrue;
+		ri.Printf( PRINT_ALL, "unreal picture: no image for %s\n", shader->name );
+		return;
+	}
+	shader->rgba = pic;
+	shader->w = w;
+	shader->h = h;
+	shader->missing = qfalse;
+	ri.Printf( PRINT_ALL, "unreal picture: image %s %dx%d\n", shader->name, w, h );
+}
+
+#ifdef _WIN32
+static void UE_SendImage( ueShader_t *shader, unsigned handle ) {
+	int pixels;
+	int payload;
+	unsigned char *pkt;
+	if ( !shader->rgba || ue_sock == INVALID_SOCKET ) {
+		return;
+	}
+	pixels = shader->w * shader->h * 4;
+	payload = 12 + pixels;
+	pkt = (unsigned char *)malloc( (size_t)payload + 4 );
+	if ( !pkt ) {
+		return;
+	}
+	UE_PutU32( pkt, (unsigned)payload );
+	UE_PutU32( pkt + 4, UE_MSG_IMAGE );
+	UE_PutU32( pkt + 8, handle );
+	UE_PutU16( pkt + 12, (unsigned)shader->w );
+	UE_PutU16( pkt + 14, (unsigned)shader->h );
+	memcpy( pkt + 16, shader->rgba, (size_t)pixels );
+	if ( UE_SendRaw( pkt, payload + 4 ) ) {
+		shader->sent = qtrue;
+	}
+	free( pkt );
+}
+
+static void UE_ResendImages( void ) {
+	int i;
+	for ( i = 0; i < ue_numShaders; i++ ) {
+		ue_shaders[i].sent = qfalse;
+		if ( ue_shaders[i].loaded && ue_shaders[i].rgba ) {
+			UE_SendImage( &ue_shaders[i], (unsigned)( i + 1 ) );
+		}
+	}
+}
+#endif
+
+static void UE_EnsureImage( int handle ) {
+	ueShader_t *shader;
+	if ( handle < 1 || handle > ue_numShaders ) {
+		return;
+	}
+	shader = &ue_shaders[handle - 1];
+	UE_LoadShader( shader );
+#ifdef _WIN32
+	if ( shader->rgba && !shader->sent ) {
+		UE_SendImage( shader, (unsigned)handle );
+	}
+#endif
+}
+
+static void UE_SendQuads( void ) {
+#ifdef _WIN32
+	int i;
+	int payload;
+	unsigned char *pkt;
+	unsigned char *p;
+	for ( i = 0; i < ue_numQuads; i++ ) {
+		UE_EnsureImage( (int)ue_quads[i].handle );
+	}
+	payload = 10 + ue_numQuads * 40;
+	pkt = (unsigned char *)malloc( (size_t)payload + 4 );
+	if ( pkt && ue_sock != INVALID_SOCKET ) {
+		UE_PutU32( pkt, (unsigned)payload );
+		UE_PutU32( pkt + 4, UE_MSG_QUADS );
+		UE_PutU16( pkt + 8, (unsigned)ue_numQuads );
+		UE_PutU16( pkt + 10, (unsigned)ue_winW );
+		UE_PutU16( pkt + 12, (unsigned)ue_winH );
+		p = pkt + 14;
+		for ( i = 0; i < ue_numQuads; i++ ) {
+			const ueQuad_t *q = &ue_quads[i];
+			UE_PutF32( p + 0, q->x );
+			UE_PutF32( p + 4, q->y );
+			UE_PutF32( p + 8, q->w );
+			UE_PutF32( p + 12, q->h );
+			UE_PutF32( p + 16, q->s1 );
+			UE_PutF32( p + 20, q->t1 );
+			UE_PutF32( p + 24, q->s2 );
+			UE_PutF32( p + 28, q->t2 );
+			p[32] = q->rgba[0];
+			p[33] = q->rgba[1];
+			p[34] = q->rgba[2];
+			p[35] = q->rgba[3];
+			UE_PutU32( p + 36, q->handle );
+			p += 40;
+		}
+		UE_SendRaw( pkt, payload + 4 );
+	}
+	free( pkt );
+#endif
+	ue_numQuads = 0;
+}
+
+static qhandle_t UE_RegisterShader( const char *name ) {
+	int i;
+	if ( !name || !name[0] ) {
+		return 0;
+	}
+	for ( i = 0; i < ue_numShaders; i++ ) {
+		if ( !Q_stricmp( ue_shaders[i].name, name ) ) {
+			return i + 1;
+		}
+	}
+	if ( ue_numShaders >= UE_MAX_SHADERS ) {
+		return 0;
+	}
+	memset( &ue_shaders[ue_numShaders], 0, sizeof( ue_shaders[0] ) );
+	Q_strncpyz( ue_shaders[ue_numShaders].name, name, sizeof( ue_shaders[0].name ) );
+	ue_numShaders++;
+	return ue_numShaders;
+}
+
+static void UE_SetColor( const float *rgba ) {
+	if ( !rgba ) {
+		ue_rgba[0] = ue_rgba[1] = ue_rgba[2] = ue_rgba[3] = 1.0f;
+		return;
+	}
+	ue_rgba[0] = rgba[0];
+	ue_rgba[1] = rgba[1];
+	ue_rgba[2] = rgba[2];
+	ue_rgba[3] = rgba[3];
+}
+
+static void UE_Pic( float x, float y, float w, float h, float s1, float t1, float s2, float t2, qhandle_t hShader ) {
+	ueQuad_t *q;
+	if ( w == 0.0f || h == 0.0f || ue_numQuads >= UE_MAX_QUADS ) {
+		return;
+	}
+	if ( hShader < 1 || hShader > ue_numShaders ) {
+		return;
+	}
+	q = &ue_quads[ue_numQuads++];
+	q->x = x;
+	q->y = y;
+	q->w = w;
+	q->h = h;
+	q->s1 = s1;
+	q->t1 = t1;
+	q->s2 = s2;
+	q->t2 = t2;
+	q->rgba[0] = UE_ColorByte( ue_rgba[0] );
+	q->rgba[1] = UE_ColorByte( ue_rgba[1] );
+	q->rgba[2] = UE_ColorByte( ue_rgba[2] );
+	q->rgba[3] = UE_ColorByte( ue_rgba[3] );
+	q->handle = (unsigned)hShader;
 }
 static void UE_NoRaw( int x, int y, int w, int h, int cols, int rows, const byte *data, int client, qboolean dirty ) {
 	(void)x; (void)y; (void)w; (void)h; (void)cols; (void)rows; (void)data; (void)client; (void)dirty;
@@ -659,6 +1194,11 @@ static void UE_RenderScene( const refdef_t *fd ) {
 	unsigned char *pkt;
 	char title[160];
 
+	/* Status-bar heads and other 3D icons submit a second scene with
+	   RDF_NOWORLDMODEL and a 30 degree fov. That camera is not the player. */
+	if ( fd->rdflags & RDF_NOWORLDMODEL ) {
+		return;
+	}
 	UE_TryConnect();
 	memset( &frame, 0, sizeof( frame ) );
 	VectorCopy( fd->vieworg, frame.origin );
@@ -734,6 +1274,8 @@ static void UE_BeginFrame( stereoFrame_t stereoFrame ) {
 	UE_ReadInput();
 	UE_TryConnect();
 #endif
+	ue_numQuads = 0;
+	ue_rgba[0] = ue_rgba[1] = ue_rgba[2] = ue_rgba[3] = 1.0f;
 	if ( ue_draw ) {
 		SDL_SetRenderDrawColor( ue_draw, 18, 22, 28, 255 );
 		SDL_RenderClear( ue_draw );
@@ -747,6 +1289,7 @@ static void UE_EndFrame( int *frontEndMsec, int *backEndMsec ) {
 	if ( backEndMsec ) {
 		*backEndMsec = 0;
 	}
+	UE_SendQuads();
 	if ( ue_draw ) {
 		SDL_RenderPresent( ue_draw );
 	}
@@ -875,8 +1418,8 @@ refexport_t *GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.BeginRegistration = UE_BeginRegistration;
 	re.RegisterModel = UE_RegisterModelReal;
 	re.RegisterSkin = UE_RegisterIgnored;
-	re.RegisterShader = UE_RegisterIgnored;
-	re.RegisterShaderNoMip = UE_RegisterIgnored;
+	re.RegisterShader = UE_RegisterShader;
+	re.RegisterShaderNoMip = UE_RegisterShader;
 	re.LoadWorld = UE_LoadWorld;
 	re.SetWorldVisData = UE_NoVis;
 	re.EndRegistration = UE_NoEndRegistration;
@@ -892,8 +1435,8 @@ refexport_t *GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.AddLightToScene = UE_AddLight;
 	re.AddAdditiveLightToScene = UE_AddLight;
 	re.RenderScene = UE_RenderScene;
-	re.SetColor = UE_NoColor;
-	re.DrawStretchPic = UE_NoPic;
+	re.SetColor = UE_SetColor;
+	re.DrawStretchPic = UE_Pic;
 	re.DrawStretchRaw = UE_NoRaw;
 	re.UploadCinematic = UE_NoCinematic;
 	re.RegisterFont = UE_NoFont;

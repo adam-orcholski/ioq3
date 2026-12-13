@@ -13,6 +13,11 @@ set(RENDERER_UNREAL_SOURCES
     ${SOURCE_DIR}/renderer_unreal/tr_ue.c
     ${SOURCE_DIR}/renderer_unreal/ue_mesh.c
     ${SOURCE_DIR}/renderer_unreal/ue_proto.c
+    ${SOURCE_DIR}/renderercommon/tr_image_jpg.c
+    ${SOURCE_DIR}/renderercommon/tr_image_png.c
+    ${SOURCE_DIR}/renderercommon/tr_image_tga.c
+    ${SOURCE_DIR}/renderercommon/puff.c
+    ${RENDERER_LIBRARY_SOURCES}
 )
 
 set(RENDERER_UNREAL_BINARY renderer_unreal)

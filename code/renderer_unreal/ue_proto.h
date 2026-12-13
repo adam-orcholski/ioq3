@@ -8,9 +8,17 @@ Little-endian. Each datagram is:
   payload
 
 The picture process listens on 127.0.0.1:UE_SPIKE_PORT.
-ioquake3 sends hello, mesh, and frame. The picture sends input back
-on the same connection. ioquake3 launches the picture and hides its
-own SDL window, so the Unreal window is the one the player uses.
+ioquake3 sends hello, mesh, frame, image, and quads. The picture
+sends input back on the same connection. ioquake3 launches the picture
+and hides its own SDL window, so the Unreal window is the one the
+player uses.
+
+Image (5) is one RGBA picture: u32 handle, u16 width, u16 height, then
+width*height*4 bytes, row 0 at the top. Quads (6) are the 2D draws for
+that frame: u16 count, u16 vidWidth, u16 vidHeight, then count records
+of eight floats (x, y, w, h, s1, t1, s2, t2), four color bytes, and a
+u32 image handle. Coordinates are in the virtual window. t = 0 is the
+top of the image, matching the 2D stretch pics.
 ===========================================================================
 */
 #ifndef UE_PROTO_H
@@ -26,6 +34,8 @@ own SDL window, so the Unreal window is the one the player uses.
 #define UE_MSG_MESH	2
 #define UE_MSG_FRAME	3
 #define UE_MSG_INPUT	4	/* picture -> renderer */
+#define UE_MSG_IMAGE	5	/* renderer -> picture */
+#define UE_MSG_QUADS	6	/* renderer -> picture */
 
 #define UE_INPUT_KEY	1	/* u16 key, u8 down */
 #define UE_INPUT_MOUSE	2	/* i16 dx, i16 dy */
