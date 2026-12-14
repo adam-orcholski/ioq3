@@ -299,7 +299,7 @@ Estimates are one experienced person unless noted. They assume stock `baseq3` on
 
 **2. Map porter, 8 to 12 weeks. BSP half done.** `.map` parse, brush faces and UVs, patch tessellation through q3map2, buried-face filter, one mesh per `func_*`, MD3 morph or VAT, skins, shader-family assignment, checksum manifest, Python import, Nanite on opaque sections. BSP `-convert` only for maps that have no `.map`. Exit criterion: a batch run over every stock map that has a `.map`, a written list of the retail maps that had only a `.bsp`, and a failure report for both. The list and the BSP batch are done. The `.map` batch is empty because `pak0` has no Radiant files and q3map2 was not run.
 
-**3. Look, 6 to 10 weeks, programmer plus a technical artist. Started.** Material families, sky domes, fog, Niagara stand-ins for rails, lightning, plasma, smoke, blood, and shells, unshadowed dynamic lights, color match against OpenGL 2 stills of `q3dm1` and `q3dm6`. Exit criterion: a deathmatch on those two maps that reads as Quake III at a glance, lit by Lumen. Albedo, blend modes, and a sky dome are checked on `q3dm2`. The exit is not met.
+**3. Look, 6 to 10 weeks, programmer plus a technical artist. Started.** Material families, sky domes, fog, Niagara stand-ins for rails, lightning, plasma, smoke, blood, and shells, unshadowed dynamic lights, color match against OpenGL 2 stills of `q3dm1` and `q3dm6`. Exit criterion: a deathmatch on those two maps that reads as Quake III at a glance, lit by Lumen. Albedo, blend modes, and a sky dome are checked on `q3dm2`. A fog volume is checked on `q3dm4`. The exit is not met.
 
 **4. Stock set, 8 to 14 weeks of art on top of the batch convert. Not started.** Two artists land at the short end. Alignment overlay on every map, sun and fog, crack and silhouette fixes, view weapons, all 25 player models on the convert path, items and weapons. Exit criterion: the retail map list loads and a full match can be played on each.
 
@@ -359,7 +359,7 @@ Not done: brush faces, patch tessellation through q3map2, and the buried-face fi
 
 ## Phase 3
 
-Started. Albedo, blend modes, and a sky dome are on `q3dm2`. The look exit is not met.
+Started. Albedo, blend modes, and a sky dome are on `q3dm2`. One fog volume is on `q3dm4`. The look exit is not met.
 
 Done:
 
@@ -369,8 +369,9 @@ Done:
 - World stays static, inlines stay movable, scale stays 1, and the level checksum is still `5dcae1f4`.
 - Translucent shaders import as alpha blend and additive shaders add the albedo. A checked `q3dm2` import set `model0_blend` to 7 translucent slots and 5 additive slots, 2674 solid tris. Each door blend slot is translucent.
 - Sky triangles are left out of the blend mesh. A sphere just outside the world bounds is a mesh named `sky`, using the first sky image (`textures/skies/bluedimclouds`). UVs repeat 3 by 2. There is no cloud scroll and no second sky layer. The checked import kept that dome static, scale 1, Nanite off, one opaque slot, 740 solid tris out of 768.
+- Fog brushes spawn as translucent unlit boxes on the axial bounds. UE's local fog volume is a sphere and forces a uniform scale, so a flat brush would become a ball. The box is inset 2 Quake units. Opacity is the short side divided by `fogParms` depth, clamped to 0.08–0.55. Surfaces do not yet fade with distance. A checked `q3dm4` import wrote `/Game/Porter/q3dm4_picture`, checksum `5b588973`, and one volume for `textures/sfx/xdensegreyfog` (mins -640 -1024 -384, maxs 256 -512 -256, color 0.7 0.7 0.7, depth 1700). `q3dm2` has no fog.
 
-Not done: fog volumes, Niagara stand-ins, and a color match against OpenGL 2 stills of `q3dm1` and `q3dm6`. These blends are still the albedo, not lightmap-lit or animated. Dynamic lights already exist from phase 1 and are not Lumen-matched.
+Not done: Niagara stand-ins, and a color match against OpenGL 2 stills of `q3dm1` and `q3dm6`. These blends are still the albedo, not lightmap-lit or animated. Dynamic lights already exist from phase 1 and are not Lumen-matched.
 
 ## Phase 4
 

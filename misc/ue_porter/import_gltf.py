@@ -1,7 +1,7 @@
 # Import one ue_porter glTF into a new level.
 # Opaque meshes are named modelN and get Nanite. modelN_blend and the
 # sky dome stay normal meshes. Each world mesh has one material slot
-# per texture.
+# per texture. Fog brushes become translucent boxes on the axial bounds.
 # An MD3 with morph targets imports as a skeletal mesh and
 # stays non-Nanite. Actor scale stays 1. The live picture's startup map
 # is left alone. The glTF path comes from IOQ3_PORTER_GLTF.
@@ -168,6 +168,177 @@ def replace_level(level, level_path):
     registry.scan_paths_synchronous([folder], True)
     if not level.new_level(level_path):
         fail("could not create " + level_path)
+
+
+QUAKE_TO_CM = 2.54
+# The box sits inside the brush so it does not z-fight the walls.
+FOG_INSET = 2.0
+
+
+def read_fog_brushes(gltf):
+    # The manifest already stores axial bounds in Quake units. UE's local
+    # fog volume is a sphere and forces a uniform scale, so a flat brush
+    # would become a ball the size of its long side. The box keeps the brush.
+    side = os.path.splitext(gltf)[0] + ".txt"
+    if not os.path.isfile(side):
+        fail("manifest is missing")
+    fogs = []
+    seen = set()
+    with open(side, "r", encoding="utf-8", errors="replace") as handle:
+        for raw_line in handle:
+            line = raw_line.strip()
+            if not line.startswith("fog "):
+                continue
+            parts = line.split()
+            # The header also says "fog brushes". Only numbered rows are volumes.
+            if len(parts) < 2 or not parts[1].isdigit():
+                continue
+            if (len(parts) != 24 or parts[2] != "shader" or parts[4] != "brush"
+                    or parts[10] != "mins" or parts[14] != "maxs"
+                    or parts[18] != "color" or parts[22] != "depth"):
+                fail("fog line is incomplete: " + line)
+            try:
+                index = int(parts[1])
+                mins = (float(parts[11]), float(parts[12]), float(parts[13]))
+                maxs = (float(parts[15]), float(parts[16]), float(parts[17]))
+                color = (float(parts[19]), float(parts[20]), float(parts[21]))
+                depth = float(parts[23])
+            except ValueError:
+                fail("fog line is incomplete: " + line)
+            if index in seen:
+                fail("fog index repeated " + str(index))
+            seen.add(index)
+            if depth <= 0.0:
+                fail("fog " + str(index) + " depth is " + str(depth))
+            for axis in range(3):
+                if maxs[axis] <= mins[axis]:
+                    fail("fog " + str(index) + " bounds are empty")
+            fogs.append({
+                "index": index,
+                "shader": parts[3],
+                "mins": mins,
+                "maxs": maxs,
+                "color": color,
+                "depth": depth,
+            })
+    fogs.sort(key=lambda item: item["index"])
+    return fogs
+
+
+def fog_box(fog):
+    # Quake X Y Z becomes UE X -Y Z, in centimeters. Inset each side.
+    center = []
+    size = []
+    for axis in range(3):
+        inset = FOG_INSET
+        span = fog["maxs"][axis] - fog["mins"][axis]
+        if span <= inset * 2.0 + 1.0:
+            inset = 0.0
+        lo = fog["mins"][axis] + inset
+        hi = fog["maxs"][axis] - inset
+        center.append((lo + hi) * 0.5)
+        size.append(hi - lo)
+    ue_center = (
+        center[0] * QUAKE_TO_CM,
+        -center[1] * QUAKE_TO_CM,
+        center[2] * QUAKE_TO_CM,
+    )
+    ue_size = (size[0] * QUAKE_TO_CM, size[1] * QUAKE_TO_CM, size[2] * QUAKE_TO_CM)
+    short = min(size)
+    opacity = short / fog["depth"]
+    if opacity < 0.08:
+        opacity = 0.08
+    if opacity > 0.55:
+        opacity = 0.55
+    return ue_center, ue_size, opacity
+
+
+def make_fog_material(dest, fog, opacity):
+    name = "fog{0}".format(fog["index"])
+    tools = unreal.AssetToolsHelpers.get_asset_tools()
+    mat = tools.create_asset(name, dest, unreal.Material, unreal.MaterialFactoryNew())
+    if mat is None:
+        fail("could not create " + name)
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    mat.set_editor_property("two_sided", True)
+    color = unreal.MaterialEditingLibrary.create_material_expression(
+        mat, unreal.MaterialExpressionConstant3Vector, -380, -100)
+    if color is None:
+        fail("could not add a color to " + name)
+    red, green, blue = fog["color"]
+    color.set_editor_property("constant", unreal.LinearColor(red, green, blue, 1.0))
+    if not unreal.MaterialEditingLibrary.connect_material_property(color, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR):
+        fail("could not connect color on " + name)
+    alpha = unreal.MaterialEditingLibrary.create_material_expression(
+        mat, unreal.MaterialExpressionConstant, -380, 80)
+    if alpha is None:
+        fail("could not add opacity to " + name)
+    alpha.set_editor_property("r", opacity)
+    if not unreal.MaterialEditingLibrary.connect_material_property(alpha, "", unreal.MaterialProperty.MP_OPACITY):
+        fail("could not connect opacity on " + name)
+    errors = unreal.MaterialEditingLibrary.recompile_material(mat)
+    if errors:
+        fail(name + " compile: " + "; ".join(str(item) for item in errors))
+    blend = mat.get_editor_property("blend_mode")
+    if blend != unreal.BlendMode.BLEND_TRANSLUCENT:
+        fail(name + " blend is " + str(blend))
+    if not bool(mat.get_editor_property("two_sided")):
+        fail(name + " is one sided")
+    if not unreal.EditorAssetLibrary.save_loaded_asset(mat):
+        fail("could not save " + name)
+    return mat
+
+
+def spawn_fog_volumes(gltf, dest, actors):
+    cube = unreal.EditorAssetLibrary.load_asset("/Engine/BasicShapes/Cube")
+    if cube is None:
+        fail("engine cube is missing")
+    box = cube.get_bounding_box()
+    base = (box.max.x - box.min.x, box.max.y - box.min.y, box.max.z - box.min.z)
+    if base[0] < 1.0 or base[1] < 1.0 or base[2] < 1.0:
+        fail("engine cube has no size")
+    if abs(box.min.x + box.max.x) > 0.1 or abs(box.min.y + box.max.y) > 0.1 or abs(box.min.z + box.max.z) > 0.1:
+        fail("engine cube is not centered")
+    lines = []
+    for fog in read_fog_brushes(gltf):
+        center, size, opacity = fog_box(fog)
+        mat = make_fog_material(dest, fog, opacity)
+        actor = actors.spawn_actor_from_object(cube, unreal.Vector(center[0], center[1], center[2]))
+        if actor is None:
+            fail("could not spawn fog " + str(fog["index"]))
+        label = "fog{0}".format(fog["index"])
+        actor.set_actor_label(label)
+        actor.set_actor_scale3d(unreal.Vector(size[0] / base[0], size[1] / base[1], size[2] / base[2]))
+        component = actor.static_mesh_component
+        component.set_mobility(unreal.ComponentMobility.STATIC)
+        component.set_material(0, mat)
+        component.set_collision_enabled(unreal.CollisionEnabled.NO_COLLISION)
+        component.set_cast_shadow(False)
+        got_loc = actor.get_actor_location()
+        got_scale = actor.get_actor_scale3d()
+        if (abs(got_loc.x - center[0]) > 0.05 or abs(got_loc.y - center[1]) > 0.05
+                or abs(got_loc.z - center[2]) > 0.05):
+            fail(label + " center is " + str(got_loc))
+        if (abs(got_scale.x * base[0] - size[0]) > 0.05
+                or abs(got_scale.y * base[1] - size[1]) > 0.05
+                or abs(got_scale.z * base[2] - size[2]) > 0.05):
+            fail(label + " size is wrong")
+        got_mob = component.get_editor_property("mobility")
+        if got_mob != unreal.ComponentMobility.STATIC:
+            fail(label + " mobility is " + str(got_mob))
+        mins = fog["mins"]
+        maxs = fog["maxs"]
+        color = fog["color"]
+        lines.append(
+            "fog {0} shader {1} mins {2:.4f} {3:.4f} {4:.4f} maxs {5:.4f} {6:.4f} {7:.4f} "
+            "color {8:.6f} {9:.6f} {10:.6f} depth {11:.4f} opacity {12:.4f} "
+            "center {13:.4f} {14:.4f} {15:.4f} size {16:.4f} {17:.4f} {18:.4f}".format(
+                fog["index"], fog["shader"],
+                mins[0], mins[1], mins[2], maxs[0], maxs[1], maxs[2],
+                color[0], color[1], color[2], fog["depth"], opacity,
+                center[0], center[1], center[2], size[0], size[1], size[2]))
+    return lines
 
 
 def read_bsp_crc(gltf):
@@ -414,6 +585,10 @@ def main():
         if got != mobility:
             fail(name + " mobility is " + str(got))
         report.append("actor {0} mobility {1} scale 1".format(name, "static" if model_index == 0 else "movable"))
+
+    fog_lines = spawn_fog_volumes(gltf, dest, actors)
+    report.append("fog volumes " + str(len(fog_lines)))
+    report.extend(fog_lines)
 
     if not level.save_current_level():
         fail("could not save " + level_path)
