@@ -11,9 +11,11 @@ with the same draw-surface reader the live picture uses.
 Export writes one glTF plus a shader manifest. Positions are meters in
 the space Unreal Interchange turns into the live picture's centimeters.
 Families and texture paths come from scripts/*.shader. Opaque sections
-are mesh modelN. Every other family is modelN_blend, so a later import
-can enable Nanite on the opaque mesh only. Each of those meshes has one
-primitive per texture. The albedo image is written next to the glTF.
+are mesh modelN. Translucent and additive sections are modelN_blend, so
+a later import can enable Nanite on the opaque mesh only. Sky triangles
+are omitted and a sphere around the world uses the first sky image.
+Each of those meshes has one primitive per texture. The albedo image is
+written next to the glTF.
 The mesh is retail geometry and stays out of the repository.
 q3map2 is not invoked.
 ===========================================================================
@@ -544,6 +546,7 @@ typedef struct expSlot_s {
 	int	mesh;
 	int	opaque;
 	char	texture[96];
+	char	family[16];
 	char	uri[160];
 	int	posOff;
 	int	nrmOff;
@@ -1084,6 +1087,18 @@ static int PorterPrimIsOpaque( const expPrim_t *prim ) {
 	return strcmp( prim->family, "opaque" ) == 0;
 }
 
+static int PorterSlotMatches( const expSlot_t *slot, const expPrim_t *prim, int wantOpaque ) {
+	const char *tex = prim->texture[0] ? prim->texture : "(none)";
+	int opaque = PorterPrimIsOpaque( prim );
+	if ( !strcmp( prim->family, "sky" ) || ( wantOpaque ? !opaque : opaque ) ) {
+		return 0;
+	}
+	if ( strcmp( tex, slot->texture ) != 0 || strcmp( prim->family, slot->family ) != 0 ) {
+		return 0;
+	}
+	return 1;
+}
+
 /* One glTF primitive per texture. Vertices are compacted so Interchange does not copy the whole model into every section. */
 static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int numMeshes, const expPrim_t *prims, expSlot_t *slots, int maxSlots, int *outCount ) {
 	int mi;
@@ -1099,11 +1114,14 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 				const expPrim_t *prim = &prims[meshes[mi].prim0 + p];
 				const char *tex = prim->texture[0] ? prim->texture : "(none)";
 				int found = 0;
+				if ( !strcmp( prim->family, "sky" ) ) {
+					continue;
+				}
 				if ( wantOpaque ? !PorterPrimIsOpaque( prim ) : PorterPrimIsOpaque( prim ) ) {
 					continue;
 				}
 				for ( s = begin; s < *outCount; s++ ) {
-					if ( strcmp( slots[s].texture, tex ) == 0 ) {
+					if ( strcmp( slots[s].texture, tex ) == 0 && strcmp( slots[s].family, prim->family ) == 0 ) {
 						found = 1;
 						break;
 					}
@@ -1119,6 +1137,7 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 				slots[*outCount].mesh = mi;
 				slots[*outCount].opaque = wantOpaque;
 				Q_strncpyz( slots[*outCount].texture, tex, sizeof( slots[*outCount].texture ) );
+				Q_strncpyz( slots[*outCount].family, prim->family, sizeof( slots[*outCount].family ) );
 				( *outCount )++;
 			}
 			for ( s = begin; s < *outCount; s++ ) {
@@ -1146,7 +1165,7 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 				for ( p = 0; p < meshes[mi].primCount; p++ ) {
 					const expPrim_t *prim = &prims[meshes[mi].prim0 + p];
 					int t;
-					if ( ( wantOpaque ? !PorterPrimIsOpaque( prim ) : PorterPrimIsOpaque( prim ) ) || strcmp( prim->texture[0] ? prim->texture : "(none)", slot->texture ) != 0 ) {
+					if ( !PorterSlotMatches( slot, prim, wantOpaque ) ) {
 						continue;
 					}
 					total += prim->idxCount;
@@ -1211,7 +1230,7 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 				for ( p = 0; p < meshes[mi].primCount; p++ ) {
 					const expPrim_t *prim = &prims[meshes[mi].prim0 + p];
 					int t;
-					if ( ( wantOpaque ? !PorterPrimIsOpaque( prim ) : PorterPrimIsOpaque( prim ) ) || strcmp( prim->texture[0] ? prim->texture : "(none)", slot->texture ) != 0 ) {
+					if ( !PorterSlotMatches( slot, prim, wantOpaque ) ) {
 						continue;
 					}
 					for ( t = 0; t < prim->idxCount; t++ ) {
@@ -1638,6 +1657,175 @@ static void PorterExtractAlbedo( FILE *fp, const char *outDir, expSlot_t *slots,
 	}
 }
 
+typedef struct expSky_s {
+	int	present;
+	char	texture[96];
+	char	uri[160];
+	int	posOff;
+	int	nrmOff;
+	int	uvOff;
+	int	idxOff;
+	int	verts;
+	int	idxCount;
+	float	pmin[3];
+	float	pmax[3];
+} expSky_t;
+
+/* A sphere just outside the world. Sky brush faces are left out of the level mesh, so the dome shows through those openings. */
+static int PorterBuildSky( porterBlob_t *bin, FILE *fp, const char *outDir, const expMesh_t *meshes, int numMeshes, const expPrim_t *prims, int numPrims, expSky_t *sky, int *imageOk, int *imageMiss ) {
+	int p;
+	int mi;
+	int stacks = 16;
+	int slices = 24;
+	int stack;
+	int slice;
+	int vertCount;
+	int idxCount;
+	float center[3];
+	float radius;
+	float *pos;
+	float *nrm;
+	float *uv;
+	unsigned *idx;
+	int n = 0;
+	memset( sky, 0, sizeof( *sky ) );
+	for ( p = 0; p < numPrims; p++ ) {
+		if ( !strcmp( prims[p].family, "sky" ) && prims[p].texture[0] ) {
+			Q_strncpyz( sky->texture, prims[p].texture, sizeof( sky->texture ) );
+			break;
+		}
+	}
+	if ( !sky->texture[0] ) {
+		return 1;
+	}
+	center[0] = center[1] = center[2] = 0;
+	radius = 0;
+	for ( mi = 0; mi < numMeshes; mi++ ) {
+		const unsigned char *src;
+		int v;
+		if ( meshes[mi].modelIndex != 0 || meshes[mi].verts <= 0 ) {
+			continue;
+		}
+		src = bin->data + meshes[mi].posOff;
+		for ( v = 0; v < meshes[mi].verts; v++ ) {
+			float xyz[3];
+			int a;
+			memcpy( xyz, src + v * 12, 12 );
+			for ( a = 0; a < 3; a++ ) {
+				if ( n == 0 || xyz[a] < sky->pmin[a] ) {
+					sky->pmin[a] = xyz[a];
+				}
+				if ( n == 0 || xyz[a] > sky->pmax[a] ) {
+					sky->pmax[a] = xyz[a];
+				}
+			}
+			n++;
+		}
+	}
+	if ( n <= 0 ) {
+		return 1;
+	}
+	for ( p = 0; p < 3; p++ ) {
+		float reach;
+		center[p] = ( sky->pmin[p] + sky->pmax[p] ) * 0.5f;
+		reach = sky->pmax[p] - center[p];
+		radius += reach * reach;
+	}
+	radius = sqrtf( radius ) * 1.05f;
+	if ( radius < 1.0f ) {
+		return 1;
+	}
+	vertCount = ( stacks + 1 ) * ( slices + 1 );
+	idxCount = stacks * slices * 6;
+	pos = (float *)malloc( (size_t)vertCount * 3 * sizeof( float ) );
+	nrm = (float *)malloc( (size_t)vertCount * 3 * sizeof( float ) );
+	uv = (float *)malloc( (size_t)vertCount * 2 * sizeof( float ) );
+	idx = (unsigned *)malloc( (size_t)idxCount * sizeof( unsigned ) );
+	if ( !pos || !nrm || !uv || !idx ) {
+		free( pos );
+		free( nrm );
+		free( uv );
+		free( idx );
+		fprintf( stderr, "out of memory\n" );
+		return 0;
+	}
+	for ( stack = 0; stack <= stacks; stack++ ) {
+		float v = (float)stack / (float)stacks;
+		float phi = v * 3.14159265f;
+		for ( slice = 0; slice <= slices; slice++ ) {
+			float u = (float)slice / (float)slices;
+			float theta = u * 6.2831853f;
+			float x = sinf( phi ) * cosf( theta );
+			float y = sinf( phi ) * sinf( theta );
+			float z = cosf( phi );
+			int vi = stack * ( slices + 1 ) + slice;
+			pos[vi * 3] = center[0] + x * radius;
+			pos[vi * 3 + 1] = center[1] + y * radius;
+			pos[vi * 3 + 2] = center[2] + z * radius;
+			nrm[vi * 3] = -x;
+			nrm[vi * 3 + 1] = -y;
+			nrm[vi * 3 + 2] = -z;
+			uv[vi * 2] = u * 3.0f;
+			uv[vi * 2 + 1] = v * 2.0f;
+		}
+	}
+	n = 0;
+	for ( stack = 0; stack < stacks; stack++ ) {
+		for ( slice = 0; slice < slices; slice++ ) {
+			unsigned a = (unsigned)( stack * ( slices + 1 ) + slice );
+			unsigned b = a + (unsigned)( slices + 1 );
+			idx[n++] = a;
+			idx[n++] = a + 1;
+			idx[n++] = b;
+			idx[n++] = a + 1;
+			idx[n++] = b + 1;
+			idx[n++] = b;
+		}
+	}
+	sky->pmin[0] = sky->pmin[1] = sky->pmin[2] = 1e30f;
+	sky->pmax[0] = sky->pmax[1] = sky->pmax[2] = -1e30f;
+	for ( p = 0; p < vertCount; p++ ) {
+		int a;
+		for ( a = 0; a < 3; a++ ) {
+			if ( pos[p * 3 + a] < sky->pmin[a] ) {
+				sky->pmin[a] = pos[p * 3 + a];
+			}
+			if ( pos[p * 3 + a] > sky->pmax[a] ) {
+				sky->pmax[a] = pos[p * 3 + a];
+			}
+		}
+	}
+	sky->verts = vertCount;
+	sky->idxCount = idxCount;
+	sky->posOff = PorterBlobAdd( bin, pos, vertCount * 12 );
+	sky->nrmOff = PorterBlobAdd( bin, nrm, vertCount * 12 );
+	sky->uvOff = PorterBlobAdd( bin, uv, vertCount * 8 );
+	sky->idxOff = PorterBlobAdd( bin, idx, idxCount * (int)sizeof( unsigned ) );
+	free( pos );
+	free( nrm );
+	free( uv );
+	free( idx );
+	if ( sky->posOff < 0 || sky->nrmOff < 0 || sky->uvOff < 0 || sky->idxOff < 0 ) {
+		fprintf( stderr, "out of memory\n" );
+		return 0;
+	}
+	{
+		expSlot_t one;
+		int ok = 0;
+		int miss = 0;
+		memset( &one, 0, sizeof( one ) );
+		one.verts = 1;
+		Q_strncpyz( one.texture, sky->texture, sizeof( one.texture ) );
+		PorterExtractAlbedo( fp, outDir, &one, 1, &ok, &miss );
+		Q_strncpyz( sky->uri, one.uri, sizeof( sky->uri ) );
+		*imageOk += ok;
+		*imageMiss += miss;
+	}
+	sky->present = 1;
+	printf( "sky dome verts %d tris %d\n", sky->verts, sky->idxCount / 3 );
+	return 1;
+}
+
 /* Nanite refuses a static mesh with more than 64 material sections. */
 #define PORTER_SECTION_LIMIT 64
 
@@ -1666,7 +1854,7 @@ static void PorterMeshName( char *name, int nameLen, int modelIndex, int opaque,
 	}
 }
 
-static int PorterWriteGltf( porterText_t *json, const char *binName, int binBytes, const expMesh_t *meshes, int numMeshes, const expSlot_t *slots, int nslots ) {
+static int PorterWriteGltf( porterText_t *json, const char *binName, int binBytes, const expMesh_t *meshes, int numMeshes, const expSlot_t *slots, int nslots, const expSky_t *sky ) {
 	int i;
 	int s;
 	int view;
@@ -1677,6 +1865,8 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 	int *imageOf = NULL;
 	int emitted = 0;
 	int nimg = 0;
+	int skyOn = sky && sky->present && sky->verts > 0;
+	int skyTex = -1;
 	matOf = (int *)malloc( (size_t)( nslots > 0 ? nslots : 1 ) * sizeof( int ) );
 	imageOf = (int *)malloc( (size_t)( nslots > 0 ? nslots : 1 ) * sizeof( int ) );
 	if ( !matOf || !imageOf ) {
@@ -1691,6 +1881,17 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 			imageOf[s] = nimg++;
 		}
 	}
+	if ( skyOn && sky->uri[0] ) {
+		for ( s = 0; s < nslots; s++ ) {
+			if ( imageOf[s] >= 0 && !strcmp( slots[s].uri, sky->uri ) ) {
+				skyTex = imageOf[s];
+				break;
+			}
+		}
+		if ( skyTex < 0 ) {
+			skyTex = nimg;
+		}
+	}
 	for ( i = 0; i < numMeshes; i++ ) {
 		int part;
 		for ( part = 0; part < 2; part++ ) {
@@ -1699,6 +1900,9 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 				outN += ( n + PORTER_SECTION_LIMIT - 1 ) / PORTER_SECTION_LIMIT;
 			}
 		}
+	}
+	if ( skyOn ) {
+		outN++;
 	}
 	if ( !PorterTextAdd( json, "{\n" ) ||
 		!PorterTextAdd( json, "  \"asset\": {\"version\": \"2.0\", \"generator\": \"ioq3 ue_porter\"},\n" ) ||
@@ -1729,6 +1933,11 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 				}
 				node++;
 			}
+		}
+	}
+	if ( skyOn ) {
+		if ( !PorterTextAddf( json, "%s{\"name\": ", node ? ", " : "" ) || !PorterJsonString( json, "sky" ) || !PorterTextAddf( json, ", \"mesh\": %d}", node ) ) {
+			goto fail;
 		}
 	}
 	if ( !PorterTextAdd( json, "],\n  \"meshes\": [" ) ) {
@@ -1766,7 +1975,7 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 					}
 					primFirst = 0;
 					taken++;
-					if ( !PorterJsonString( json, part == 0 ? "opaque" : "blend" ) || !PorterTextAdd( json, ", \"texture\": " ) || !PorterJsonString( json, slots[s].texture ) || !PorterTextAdd( json, "}}" ) ) {
+					if ( !PorterJsonString( json, slots[s].family[0] ? slots[s].family : "opaque" ) || !PorterTextAdd( json, ", \"texture\": " ) || !PorterJsonString( json, slots[s].texture ) || !PorterTextAdd( json, "}}" ) ) {
 						goto fail;
 					}
 				}
@@ -1775,6 +1984,13 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 				}
 			}
 		}
+	}
+	if ( skyOn ) {
+		int acc = emitted * 4;
+		if ( !PorterTextAdd( json, first ? "{" : ", {" ) || !PorterTextAdd( json, "\"name\": " ) || !PorterJsonString( json, "sky" ) || !PorterTextAddf( json, ", \"primitives\": [{\"attributes\": {\"POSITION\": %d, \"NORMAL\": %d, \"TEXCOORD_0\": %d}, \"indices\": %d, \"material\": %d, \"extras\": {\"family\": \"sky\"}}]}", acc, acc + 1, acc + 2, acc + 3, emitted ) ) {
+			goto fail;
+		}
+		first = 0;
 	}
 	if ( !PorterTextAdd( json, "],\n  \"materials\": [" ) ) {
 		goto fail;
@@ -1789,10 +2005,29 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 		}
 		first = 0;
 		if ( imageOf[s] >= 0 ) {
-			if ( !PorterTextAdd( json, "\"name\": " ) || !PorterJsonString( json, slots[s].texture ) || !PorterTextAddf( json, ", \"doubleSided\": true, \"pbrMetallicRoughness\": {\"baseColorFactor\": [1, 1, 1, 1], \"baseColorTexture\": {\"index\": %d}, \"metallicFactor\": 0, \"roughnessFactor\": 1}, \"emissiveTexture\": {\"index\": %d}, \"emissiveFactor\": [1, 1, 1]}", imageOf[s], imageOf[s] ) ) {
+			if ( !PorterTextAdd( json, "\"name\": " ) || !PorterJsonString( json, slots[s].texture ) || !PorterTextAddf( json, ", \"doubleSided\": true, \"pbrMetallicRoughness\": {\"baseColorFactor\": [1, 1, 1, 1], \"baseColorTexture\": {\"index\": %d}, \"metallicFactor\": 0, \"roughnessFactor\": 1}, \"emissiveTexture\": {\"index\": %d}, \"emissiveFactor\": [1, 1, 1]", imageOf[s], imageOf[s] ) ) {
 				goto fail;
 			}
-		} else if ( !PorterTextAdd( json, "\"name\": " ) || !PorterJsonString( json, slots[s].texture ) || !PorterTextAdd( json, ", \"doubleSided\": true, \"pbrMetallicRoughness\": {\"baseColorFactor\": [0.55, 0.55, 0.55, 1], \"metallicFactor\": 0, \"roughnessFactor\": 1}}" ) ) {
+		} else if ( !PorterTextAdd( json, "\"name\": " ) || !PorterJsonString( json, slots[s].texture ) || !PorterTextAdd( json, ", \"doubleSided\": true, \"pbrMetallicRoughness\": {\"baseColorFactor\": [0.55, 0.55, 0.55, 1], \"metallicFactor\": 0, \"roughnessFactor\": 1}" ) ) {
+			goto fail;
+		}
+		{
+			const char *family = slots[s].family[0] ? slots[s].family : "opaque";
+			const char *alpha = ( !strcmp( family, "translucent" ) || !strcmp( family, "additive" ) ) ? "BLEND" : "OPAQUE";
+			if ( !PorterTextAddf( json, ", \"alphaMode\": \"%s\", \"extras\": {\"quakeBlend\": \"%s\"}}", alpha, family ) ) {
+				goto fail;
+			}
+		}
+	}
+	if ( skyOn ) {
+		if ( !PorterTextAdd( json, first ? "{" : ", {" ) || !PorterTextAdd( json, "\"name\": " ) || !PorterJsonString( json, sky->texture[0] ? sky->texture : "sky" ) ) {
+			goto fail;
+		}
+		if ( skyTex >= 0 ) {
+			if ( !PorterTextAddf( json, ", \"doubleSided\": true, \"pbrMetallicRoughness\": {\"baseColorFactor\": [1, 1, 1, 1], \"baseColorTexture\": {\"index\": %d}, \"metallicFactor\": 0, \"roughnessFactor\": 1}, \"emissiveTexture\": {\"index\": %d}, \"emissiveFactor\": [1, 1, 1], \"alphaMode\": \"OPAQUE\", \"extras\": {\"quakeBlend\": \"sky\"}}", skyTex, skyTex ) ) {
+				goto fail;
+			}
+		} else if ( !PorterTextAdd( json, ", \"doubleSided\": true, \"pbrMetallicRoughness\": {\"baseColorFactor\": [0.55, 0.55, 0.55, 1], \"metallicFactor\": 0, \"roughnessFactor\": 1}, \"alphaMode\": \"OPAQUE\", \"extras\": {\"quakeBlend\": \"sky\"}}" ) ) {
 			goto fail;
 		}
 	}
@@ -1811,6 +2046,11 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 		first = 0;
 		view++;
 	}
+	if ( skyOn && skyTex == nimg ) {
+		if ( !PorterTextAddf( json, "%s{\"source\": %d}", first ? "" : ", ", nimg ) ) {
+			goto fail;
+		}
+	}
 	if ( !PorterTextAdd( json, "],\n  \"images\": [" ) ) {
 		goto fail;
 	}
@@ -1823,6 +2063,11 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 			goto fail;
 		}
 		first = 0;
+	}
+	if ( skyOn && skyTex == nimg ) {
+		if ( !PorterTextAdd( json, first ? "{\"uri\": " : ", {\"uri\": " ) || !PorterJsonString( json, sky->uri ) || !PorterTextAdd( json, "}" ) ) {
+			goto fail;
+		}
 	}
 	if ( !PorterTextAdd( json, "],\n  \"accessors\": [" ) ) {
 		goto fail;
@@ -1846,6 +2091,18 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 		}
 		view += 3;
 	}
+	if ( skyOn ) {
+		if ( !PorterTextAddf( json, "%s{\"bufferView\": %d, \"componentType\": 5126, \"count\": %d, \"type\": \"VEC3\", \"min\": [%.8g, %.8g, %.8g], \"max\": [%.8g, %.8g, %.8g]}",
+			first ? "" : ", ", view, sky->verts, sky->pmin[0], sky->pmin[1], sky->pmin[2], sky->pmax[0], sky->pmax[1], sky->pmax[2] ) ) {
+			goto fail;
+		}
+		if ( !PorterTextAddf( json, ", {\"bufferView\": %d, \"componentType\": 5126, \"count\": %d, \"type\": \"VEC3\"}", view + 1, sky->verts ) ||
+			!PorterTextAddf( json, ", {\"bufferView\": %d, \"componentType\": 5126, \"count\": %d, \"type\": \"VEC2\"}", view + 2, sky->verts ) ||
+			!PorterTextAddf( json, ", {\"bufferView\": %d, \"componentType\": 5125, \"count\": %d, \"type\": \"SCALAR\"}", view + 3, sky->idxCount ) ) {
+			goto fail;
+		}
+		view += 4;
+	}
 	if ( !PorterTextAdd( json, "],\n  \"bufferViews\": [" ) ) {
 		goto fail;
 	}
@@ -1861,6 +2118,14 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 		if ( !PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34962}", slots[s].nrmOff, slots[s].verts * 12 ) ||
 			!PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34962}", slots[s].uvOff, slots[s].verts * 8 ) ||
 			!PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34963}", slots[s].idxOff, slots[s].idxCount * 4 ) ) {
+			goto fail;
+		}
+	}
+	if ( skyOn ) {
+		if ( !PorterTextAddf( json, "%s{\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34962}", first ? "" : ", ", sky->posOff, sky->verts * 12 ) ||
+			!PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34962}", sky->nrmOff, sky->verts * 12 ) ||
+			!PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34962}", sky->uvOff, sky->verts * 8 ) ||
+			!PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34963}", sky->idxOff, sky->idxCount * 4 ) ) {
 			goto fail;
 		}
 	}
@@ -2322,11 +2587,13 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 	int albedoOk = 0;
 	int albedoMiss = 0;
 	int rc = 1;
+	expSky_t sky;
 	expSlot_t *slots = NULL;
 	const porterMap_t *map;
 
 	memset( &bin, 0, sizeof( bin ) );
 	memset( &json, 0, sizeof( json ) );
+	memset( &sky, 0, sizeof( sky ) );
 	fp = fopen( pakPath, "rb" );
 	if ( !fp ) {
 		fprintf( stderr, "cannot open %s\n", pakPath );
@@ -2582,8 +2849,12 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 		goto done;
 	}
 	PorterExtractAlbedo( fp, outDir, slots, nslots, &albedoOk, &albedoMiss );
+	if ( !PorterBuildSky( &bin, fp, outDir, drawn, drawnN, prims, primN, &sky, &albedoOk, &albedoMiss ) ) {
+		fprintf( stderr, "could not build the sky dome\n" );
+		goto done;
+	}
 	printf( "albedo images %d missing %d\n", albedoOk, albedoMiss );
-	if ( !PorterWriteGltf( &json, binFile, bin.n, drawn, drawnN, slots, nslots ) || !json.data ) {
+	if ( !PorterWriteGltf( &json, binFile, bin.n, drawn, drawnN, slots, nslots, &sky ) || !json.data ) {
 		fprintf( stderr, "could not build the glTF\n" );
 		goto done;
 	}
@@ -2655,11 +2926,13 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 		fprintf( out, "fog brushes are axial bounds in quake units and are not baked into vertices\n" );
 		fprintf( out, "a found picture is base color and emissive\n" );
 		fprintf( out, "a missing picture is flat gray\n" );
-		fprintf( out, "blend meshes use the same albedo and are not additive yet\n" );
+		fprintf( out, "translucent materials use alpha blend and additive materials add the albedo\n" );
+		fprintf( out, "sky triangles are omitted and a dome around the world uses the first sky image\n" );
 		fprintf( out, "glTF nodes are the models that have triangles\n" );
 		fprintf( out, "each mesh has one primitive per texture\n" );
 		fprintf( out, "opaque sections are primitives named modelN\n" );
-		fprintf( out, "every other family is primitives named modelN_blend\n" );
+		fprintf( out, "translucent and additive sections are primitives named modelN_blend\n" );
+		fprintf( out, "the sky dome is a mesh named sky and stays off Nanite\n" );
 		fprintf( out, "shader names for those primitives stay in this file\n" );
 		fprintf( out, "a model that is entirely non-opaque is only modelN_blend\n" );
 		fprintf( out, "Nanite belongs on modelN and not on modelN_blend\n" );

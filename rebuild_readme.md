@@ -128,7 +128,7 @@ build-spike\Release\ue_porter.exe batch "D:\SteamLibrary\steamapps\common\Quake 
 
 `ue_porter md3` writes one MD3 as morph targets plus tag sockets. Frame 0 is the imported pose. A checked sarge `lower.md3` was 363 verts and 191 frames. When the MD3 has more than one frame, the glTF also has one joint named `md3` with every vertex weighted to it. UE 5.9 keeps those morph targets only on a skeletal mesh. The manifest names each skin surface as a glTF primitive slot. `lower_default.skin` puts `l_legs` on slot 0. Tag names that are not surfaces have no slot. The files stay under `%TEMP%\ioq3-spike\porter`.
 
-`misc/ue_porter/import_gltf.py` imports that glTF with `UnrealEditor-Cmd -ExecutePythonScript`. The path is the `IOQ3_PORTER_GLTF` environment variable. Nanite is enabled on opaque `modelN` meshes. `modelN_blend` stays a normal mesh. Inline models are movable actors and the world stays static. A glTF that has morph targets imports as a skeletal mesh and stays non-Nanite. Scale stays 1. A checked sarge `lower.md3` import wrote `/Game/Porter/lower_picture`: 336 tris, 190 morph targets, and frame 0 as the base pose. The imported level stores the BSP checksum as metadata tag `ioq3.bsp_crc`. Retail assets under `Content/Porter` are gitignored. The startup map is still `/Engine/Maps/Entry`.
+`misc/ue_porter/import_gltf.py` imports that glTF with `UnrealEditor-Cmd -ExecutePythonScript`. The path is the `IOQ3_PORTER_GLTF` environment variable. Nanite is enabled on opaque `modelN` meshes. `modelN_blend` and the sky dome stay normal meshes. Inline models are movable actors and the world stays static. A glTF that has morph targets imports as a skeletal mesh and stays non-Nanite. Scale stays 1. A checked sarge `lower.md3` import wrote `/Game/Porter/lower_picture`: 336 tris, 190 morph targets, and frame 0 as the base pose. The imported level stores the BSP checksum as metadata tag `ioq3.bsp_crc`. Retail assets under `Content/Porter` are gitignored. The startup map is still `/Engine/Maps/Entry`.
 
 ```
 build-spike\Release\ue_porter.exe md3 "D:\SteamLibrary\steamapps\common\Quake 3 Arena\baseq3\pak0.pk3" models/players/sarge/lower.md3 %TEMP%\ioq3-spike\porter
@@ -138,9 +138,9 @@ Not done: brush faces, q3map2 patch tessellation, and the buried-face filter.
 
 ## Phase 3
 
-Started. Albedo is assigned on `q3dm2`. The look exit is not met.
+Started. Albedo, blend modes, and a sky dome are on `q3dm2`. The look exit is not met.
 
-Each texture is one material. The first map image is copied beside the glTF as base color and emissive. A `.tga` is written as PNG, and a shader path that ends in `.tga` is also tried as `.jpg`. A checked import wrote `/Game/Porter/q3dm2_picture` and stored BSP checksum `5dcae1f4`. It assigned 94 albedo images across 94 material slots. Nanite allows 64 sections on one mesh, so the opaque world is `model0` (20877 solid tris, 64 materials) and `model0_2` (2318 solid tris, 11 materials). The blend mesh stays a normal mesh with the same albedo, 2790 solid tris. Blend materials are still opaque. Sky domes, additive flames, fog volumes, and a color match against OpenGL 2 stills of `q3dm1` and `q3dm6` are not done.
+Each texture is one material. The first map image is copied beside the glTF as base color and emissive. A `.tga` is written as PNG, and a shader path that ends in `.tga` is also tried as `.jpg`. A translucent shader imports as alpha blend. An additive shader adds that albedo. Sky triangles are omitted, and a sphere around the world uses the first sky image. A checked import wrote `/Game/Porter/q3dm2_picture` and stored BSP checksum `5dcae1f4`. It assigned 94 albedo images across 94 material slots. Nanite allows 64 sections on one mesh, so the opaque world is `model0` (20877 solid tris, 64 materials) and `model0_2` (2318 solid tris, 11 materials). `model0_blend` stays a normal mesh, 2674 solid tris, with 7 translucent slots and 5 additive slots. The sky dome is a static mesh, Nanite off, 740 solid tris, textured with `textures/skies/bluedimclouds`. Fog volumes and a color match against OpenGL 2 stills of `q3dm1` and `q3dm6` are not done.
 
 ## Phase 4, 5, and 6
 

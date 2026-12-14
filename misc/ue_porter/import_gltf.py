@@ -1,6 +1,7 @@
 # Import one ue_porter glTF into a new level.
-# Opaque meshes are named modelN and get Nanite. modelN_blend stays a
-# normal mesh. Each of those meshes has one material slot per texture.
+# Opaque meshes are named modelN and get Nanite. modelN_blend and the
+# sky dome stay normal meshes. Each world mesh has one material slot
+# per texture.
 # An MD3 with morph targets imports as a skeletal mesh and
 # stays non-Nanite. Actor scale stays 1. The live picture's startup map
 # is left alone. The glTF path comes from IOQ3_PORTER_GLTF.
@@ -13,6 +14,47 @@ import struct
 import sys
 
 import unreal
+
+
+def quake_blend_name(material):
+    extras = material.get("extras") or {}
+    name = extras.get("quakeBlend", "opaque")
+    if name not in ("opaque", "translucent", "additive", "sky"):
+        fail("unknown quake blend " + str(name))
+    return name
+
+
+def apply_quake_blend(mesh, gltf_mesh, doc):
+    # glTF has no additive mode. Translucent and additive both import as
+    # alpha blend, then additive overrides the instance blend mode.
+    slots = mesh.get_editor_property("static_materials")
+    counts = {"opaque": 0, "translucent": 0, "additive": 0, "sky": 0}
+    targets = {
+        "opaque": unreal.BlendMode.BLEND_OPAQUE,
+        "sky": unreal.BlendMode.BLEND_OPAQUE,
+        "translucent": unreal.BlendMode.BLEND_TRANSLUCENT,
+        "additive": unreal.BlendMode.BLEND_ADDITIVE,
+    }
+    for index, prim in enumerate(gltf_mesh.get("primitives", [])):
+        want = quake_blend_name(doc["materials"][prim["material"]])
+        counts[want] += 1
+        iface = slots[index].get_editor_property("material_interface")
+        if iface is None:
+            fail(mesh.get_name() + " slot " + str(index) + " has no material")
+        if want in ("translucent", "additive"):
+            overrides = iface.get_editor_property("base_property_overrides")
+            overrides.set_editor_property("override_blend_mode", True)
+            overrides.set_editor_property("blend_mode", targets[want])
+            iface.set_editor_property("base_property_overrides", overrides)
+            unreal.MaterialEditingLibrary.update_material_instance(iface)
+            got = iface.get_editor_property("base_property_overrides").get_editor_property("blend_mode")
+            if got != targets[want]:
+                fail(mesh.get_name() + " slot " + str(index) + " blend is " + str(got))
+            if not unreal.EditorAssetLibrary.save_loaded_asset(iface):
+                fail("could not save blend on " + mesh.get_name())
+    print("IMPORT blend {0} opaque {1} sky {2} translucent {3} additive {4}".format(
+        mesh.get_name(), counts["opaque"], counts["sky"], counts["translucent"], counts["additive"]))
+    return counts
 
 
 def fail(text):
@@ -279,10 +321,12 @@ def main():
     expected = {}
     raw = {}
     prims = {}
+    gltf_by_name = {}
     for mesh in doc.get("meshes", []):
         raw[mesh["name"]] = mesh_tris(doc, mesh)
         expected[mesh["name"]] = solid_tris(doc, blob, mesh)
         prims[mesh["name"]] = len(mesh.get("primitives", []))
+        gltf_by_name[mesh["name"]] = mesh
     if "model0" not in expected and "model0_blend" not in expected:
         fail("glTF has no model0 mesh")
     image_count = len(doc.get("images", []))
@@ -312,7 +356,7 @@ def main():
     report = []
     for name in sorted(expected):
         mesh = found[name]
-        blend = name.endswith("_blend")
+        blend = name.endswith("_blend") or name == "sky"
         # Count the imported LOD before this script enables Nanite.
         tris = int(mesh.get_num_triangles(0))
         pre = editor.get_nanite_settings(mesh)
@@ -324,6 +368,7 @@ def main():
         slots = mesh.get_editor_property("static_materials")
         if len(slots) != prims[name]:
             fail(name + " materials " + str(len(slots)) + " primitives " + str(prims[name]))
+        blend_counts = apply_quake_blend(mesh, gltf_by_name[name], doc)
         settings = editor.get_nanite_settings(mesh)
         settings.set_editor_property("enabled", not blend)
         editor.set_nanite_settings(mesh, settings, True)
@@ -338,8 +383,9 @@ def main():
             fail(name + " nanite build has no triangles")
         if not unreal.EditorAssetLibrary.save_loaded_asset(mesh):
             fail("could not save " + name)
-        report.append("mesh {0} tris {1} nanite {2} nanite_tris {3} materials {4}".format(
-            name, tris, 1 if enabled else 0, nanite_tris, prims[name]))
+        report.append("mesh {0} tris {1} nanite {2} nanite_tris {3} materials {4} translucent {5} additive {6} sky {7}".format(
+            name, tris, 1 if enabled else 0, nanite_tris, prims[name],
+            blend_counts["translucent"], blend_counts["additive"], blend_counts["sky"]))
     report.append("albedo images {0} materials {1}".format(texture_count, sum(prims.values())))
 
     level = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
@@ -347,10 +393,13 @@ def main():
     replace_level(level, level_path)
     name_re = re.compile(r"^model(\d+)(?:_(\d+))?(_blend)?$")
     for name in sorted(expected):
-        match = name_re.match(name)
-        if not match:
-            fail("unexpected mesh name " + name)
-        model_index = int(match.group(1))
+        if name == "sky":
+            model_index = 0
+        else:
+            match = name_re.match(name)
+            if not match:
+                fail("unexpected mesh name " + name)
+            model_index = int(match.group(1))
         actor = actors.spawn_actor_from_object(found[name], unreal.Vector(0.0, 0.0, 0.0))
         if actor is None:
             fail("could not spawn " + name)
