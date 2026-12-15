@@ -412,6 +412,7 @@ void ASpikeReceiver::BeginPlay()
 	AddWatch(EKeys::SpaceBar, 32, ' ');
 	/* Console commands use this. The watch list is the only character path. */
 	AddWatch(EKeys::Slash, '/', '/');
+	AddWatch(EKeys::Hyphen, '-', '-');
 	AddWatch(EKeys::Tab, 9, 0);
 	AddWatch(EKeys::Enter, 13, 13);
 	AddWatch(EKeys::Escape, 27, 0);
@@ -1719,11 +1720,14 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 	int32 Fires = 0;
 	int32 Flames = 0;
 	int32 Screens = 0;
+	int32 Conduits = 0;
 	UTexture* FireTex = LoadObject<UTexture>(nullptr, TEXT("/Game/Porter/Shared/T_FireGorre.T_FireGorre"));
 	UTexture* FlameFrames[8];
 	UTexture* LetterFrames[5];
 	const bool bFlameFrames = LoadSeries(FlameFrames, 8, TEXT("T_Flame"));
 	const bool bLetterFrames = LoadSeries(LetterFrames, 5, TEXT("T_Letters"));
+	UTexture* Conduit2 = LoadObject<UTexture>(nullptr, TEXT("/Game/Porter/Shared/T_Conduit2.T_Conduit2"));
+	UTexture* Conduit3 = LoadObject<UTexture>(nullptr, TEXT("/Game/Porter/Shared/T_Conduit3.T_Conduit3"));
 	for (AActor* Actor : Level->Actors)
 	{
 		if (!Actor)
@@ -1865,6 +1869,20 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 				}
 				continue;
 			}
+			/* x_conduit sits on the blend mesh. The slot texture is the base panel. */
+			if (Conduit2 && Conduit3 && SlotNameHas(Src, TEXT("x_conduit")))
+			{
+				UMaterialInstanceDynamic* Mid = SpikeTex(this, TEXT("/Game/Spike/M_Conduit.M_Conduit"), FirstTexture(Src));
+				if (Mid)
+				{
+					Mid->SetTextureParameterValue(TEXT("C2"), Conduit2);
+					Mid->SetTextureParameterValue(TEXT("C3"), Conduit3);
+					Mesh->SetMaterial(Slot, Mid);
+					ModelMaterials.Add(Mid);
+					Conduits++;
+				}
+				continue;
+			}
 			if (!Label.Contains(TEXT("_blend")) || !ScrollMaterialName(Src))
 			{
 				continue;
@@ -1894,7 +1912,7 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 			Camera->PostProcessSettings.AddBlendable(FogMaterial, 0.f);
 		}
 	}
-	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: dressed fog %d scroll %d lava %d fire %d banner %d flame %d screen %d"), FogVolumes.Num(), Scrolled, Lava, Fires, Banners, Flames, Screens);
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: dressed fog %d scroll %d lava %d fire %d banner %d flame %d screen %d conduit %d"), FogVolumes.Num(), Scrolled, Lava, Fires, Banners, Flames, Screens, Conduits);
 }
 
 void ASpikeReceiver::ApplyFog()

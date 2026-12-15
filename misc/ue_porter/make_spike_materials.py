@@ -538,6 +538,68 @@ def make_screen(letters):
     finish(mat)
 
 
+def sample_at(mat, name, tex, coords, x, y):
+    sample = albedo(mat, False, x, y)
+    sample.set_editor_property("parameter_name", name)
+    if tex is not None:
+        sample.set_editor_property("texture", tex)
+    link(coords, "", sample, "Coordinates")
+    rgb = expr(mat, unreal.MaterialExpressionComponentMask, x + 280, y)
+    rgb.set_editor_property("r", True)
+    rgb.set_editor_property("g", True)
+    rgb.set_editor_property("b", True)
+    rgb.set_editor_property("a", False)
+    link(sample, "", rgb, "Input")
+    return rgb
+
+
+def make_conduit(tex2, tex3):
+    # Base panel stays. animMap 10 of conduit2 then conduit3 fades with an
+    # inverse saw at the same 10 Hz. Two more stages mirror U and pulse:
+    # sine .5 .5 0 7, and triangle .2 1 0 9. Commented stages stay out.
+    mat = new_material("M_Conduit")
+    set_surface(mat, unreal.BlendMode.BLEND_ADDITIVE, unreal.MaterialShadingModel.MSM_UNLIT, False)
+    uv = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1400, 0)
+    mirror = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+        "return float2(-UV.x, UV.y);\n",
+        ("UV",),
+        -1100,
+        160,
+    )
+    link(uv, "", mirror, "UV")
+    base = sample_at(mat, "Albedo", None, uv, -800, -200)
+    c2 = sample_at(mat, "C2", tex2, uv, -800, 40)
+    c3 = sample_at(mat, "C3", tex3, uv, -800, 280)
+    c2m = sample_at(mat, "C2", tex2, mirror, -800, 520)
+    c3m = sample_at(mat, "C3", tex3, mirror, -800, 760)
+    time = expr(mat, unreal.MaterialExpressionTime, -1400, 400)
+    glow = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+        "float t = Time * 10.0;\n"
+        "float fade = 1.0 - frac(t);\n"
+        "float3 anim = (frac(floor(t) * 0.5) < 0.25) ? C2 : C3;\n"
+        "float s = saturate(0.5 + 0.5 * sin(Time * 7.0 * 6.28318530718));\n"
+        "float p = frac(Time * 9.0);\n"
+        "float tri = (p < 0.25) ? (p * 4.0) : ((p < 0.5) ? (2.0 - p * 4.0) : ((p < 0.75) ? (-(p - 0.5) * 4.0) : (-1.0 + (p - 0.75) * 4.0)));\n"
+        "float tg = saturate(0.2 + tri);\n"
+        "return Base * 0.45 + anim * fade + C2m * s + C3m * tg;\n",
+        ("Time", "Base", "C2", "C3", "C2m", "C3m"),
+        -200,
+        280,
+    )
+    link(time, "", glow, "Time")
+    link(base, "", glow, "Base")
+    link(c2, "", glow, "C2")
+    link(c3, "", glow, "C3")
+    link(c2m, "", glow, "C2m")
+    link(c3m, "", glow, "C3m")
+    plug(glow, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat)
+
+
 def make_scroll(name, blend, speed_x, speed_y, disable_depth):
     mat = new_material(name)
     set_surface(mat, blend, unreal.MaterialShadingModel.MSM_UNLIT, disable_depth)
@@ -597,11 +659,43 @@ def main():
         import_pak_image("textures/sfx/compscreen/letters{0}.tga".format(i), "T_Letters{0}".format(i))
         for i in range(1, 5)
     ] + [import_pak_image("textures/sfx/compscreen/letters5.jpg", "T_Letters5")])
+    make_conduit(
+        import_pak_image("textures/sfx/x_conduit2.jpg", "T_Conduit2"),
+        import_pak_image("textures/sfx/x_conduit3.jpg", "T_Conduit3"),
+    )
     make_scroll("M_SkyScroll", unreal.BlendMode.BLEND_OPAQUE, 0.02, 0.01, False)
     make_scroll("M_ScrollBlend", unreal.BlendMode.BLEND_TRANSLUCENT, 0.08, 0.03, False)
     make_scroll("M_ScrollAdd", unreal.BlendMode.BLEND_ADDITIVE, 0.08, 0.03, False)
     print("IMPORT spike materials")
 
 
+def conduit_only():
+    make_conduit(
+        import_pak_image("textures/sfx/x_conduit2.jpg", "T_Conduit2"),
+        import_pak_image("textures/sfx/x_conduit3.jpg", "T_Conduit3"),
+    )
+    mesh = unreal.EditorAssetLibrary.load_asset("/Game/Porter/q3dm6/q3dm6/StaticMeshes/model0_blend")
+    if mesh is None:
+        fail("q3dm6 blend mesh is missing")
+    print("IMPORT q3dm6 blend tris {0}".format(mesh.get_num_triangles(0)))
+    slot = 0
+    while slot < 80:
+        try:
+            mat = mesh.get_material(slot)
+        except Exception:
+            break
+        if mat is None:
+            break
+        name = mat.get_name()
+        if "conduit" in name:
+            print("IMPORT q3dm6 blend slot {0} {1}".format(slot, name))
+        slot += 1
+    print("IMPORT q3dm6 blend slots {0}".format(slot))
+
+
 if __name__ == "__main__":
-    main()
+    import os
+    if os.environ.get("IOQ3_SPIKE_ONLY") == "conduit":
+        conduit_only()
+    else:
+        main()
