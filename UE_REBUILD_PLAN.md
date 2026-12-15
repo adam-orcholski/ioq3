@@ -2,7 +2,25 @@
 
 Date: 13 December 2026. Target engine: Unreal Engine 5.9, released 10 December 2026. It is the last planned major UE5 release. UE6 drops Blueprints and the Actor gameplay framework. This rebuild should use UE as a renderer and content host, and keep gameplay in ioquake3, so that UE6 change does not swallow the project.
 
-This document is an effort and architecture analysis. It does not change the engine.
+This document is the idea: scope, architecture, and what each phase is for. It does not change the engine. The checked steps, commands, and counts are in [UE_REBUILD_IMPL.md](UE_REBUILD_IMPL.md). Install and run the picture from [README.md](README.md#unreal-picture).
+
+## How it works
+
+ioquake3 plays the match. Unreal only draws it. They stay two programs, and the picture is about one frame behind.
+
+![How one frame works. ioquake3 sends the scene through renderer_unreal to Ioq3Spike. Mouse and keys come back.](docs/ue-rebuild/frame.png)
+
+## How it is built
+
+A builder turns the retail BSP into a local Unreal level. The BSP file is not replaced, and the mesh is not committed.
+
+![How the picture is built. pak0 goes through ue_porter and the Unreal import, then Ioq3Spike draws the level.](docs/ue-rebuild/build.png)
+
+## Two copies of one map
+
+The player aims at the picture. The game hits the BSP. Those two have to be the same rooms. The download carries the programs and the new art. The map shell is built from the player's own pak0.
+
+![Two copies of one map. The BSP stays the clip. The Unreal level is the picture. The shell is not in the download.](docs/ue-rebuild/pair.png)
 
 ## Scope
 
@@ -10,7 +28,7 @@ In scope:
 
 - The picture: world surfaces, inline brush models (doors, platforms, buttons, trains), static map props, player and weapon meshes, items, projectiles, sprites, beams, rails, lightning, decals, dynamic lights, sky, fog, portals and mirrors, post effects, and the 2D pass that already draws the HUD, menu, and console.
 - Rebuilding the stock Quake III Arena models, maps, textures, and shaders as Unreal assets.
-- A host that presents those assets with Nanite, Lumen, and UE materials.
+- A host that presents those assets with Nanite, Lumen, and UE materials. The importer leaves Nanite off until LOD 0 can stay the full mesh. See Maps.
 
 Out of scope:
 
@@ -124,13 +142,17 @@ A shared-texture prototype, where ioquake3 keeps the window and UE renders offsc
 
 Crash and license isolation fall out of the split. The GPL program and the UE program talk over a socket or shared memory using a POD protocol defined in this project. UE 5.9's EULA (10 December 2026) allows distributing engine source, including modifications, and raises the royalty threshold to $10 million of revenue. That does not make the engine GPL-compatible. Keep the codebases in separate binaries.
 
+One executable is not a way around that. An Unreal DLL inside `ioquake3.exe` is the same embed. An ioquake3 DLL inside the Unreal executable would put the GPL on the whole program, which Epic's license does not allow to be published. Giving the project away, or refusing to sell it, does not change that. A combined program would have to be GPL, including reuse rights.
+
+Closing the Unreal window quits ioquake3. The game quitting stops the picture. The picture is a second program the client launches. It is not a library the client links.
+
 ## Scene protocol
 
 Version the protocol. Keep it a mirror of the refresh API, with paths instead of `qhandle_t`.
 
 Per session:
 
-- Map name and BSP checksum. UE loads `/Game/Maps/<name>` only when the checksum matches the asset's stored checksum. A mismatch is a missing-picture error, not a silent slide of the geometry.
+- Map name and BSP checksum. UE loads the picture for that map only when the checksum matches the asset's stored checksum. A mismatch is a missing-picture error, not a silent slide of the geometry.
 - Registration table: model path, shader path, skin path.
 
 Per frame:
@@ -146,6 +168,8 @@ Per frame:
 
 Frame ranges in `animation.cfg` stay on the ioquake3 side. The UE skeletal mesh, if used, is a visual stand-in posed by the same frame index, or the bridge sends the skinned matrices. Prefer sending the frame index plus `backlerp` and letting UE blend the two frames, once those frames exist on the mesh.
 
+The wire format used by the spike (packet layout, message ids, part records) is recorded in [UE_REBUILD_IMPL.md](UE_REBUILD_IMPL.md). `code/renderer_unreal/ue_proto.h` is the definition.
+
 ## Coordinates and scale
 
 Quake III is right-handed, X forward, Y left, Z up. Unreal is left-handed, X forward, Y right, Z up, in centimeters.
@@ -156,9 +180,11 @@ Use `scale = 2.54` (one Quake unit as one inch). A standing player box is 56 uni
 
 Lock this scale in the importer and in the bridge. One constant, used by both.
 
+glTF for Interchange is a different unit step of the same map. Positions go out as meters `(qx, qz, -qy) * 0.0254`, and indices are swapped once, so Interchange's centimeter scale lands on the same picture. Actor scale stays 1. Do not apply 2.54 a second time in the importer.
+
 ## Maps
 
-Each stock map becomes one UE level. The mesh comes from the Radiant `.map`. The BSP stays the collision file and the thing the server checksums.
+Each stock map becomes one UE level. The mesh comes from the Radiant `.map` when that file exists, and from the BSP draw surfaces when it does not. The BSP stays the collision file and the thing the server checksums.
 
 The porter turns Radiant geometry into meshes like this:
 
@@ -173,19 +199,23 @@ The porter turns Radiant geometry into meshes like this:
 
 Brushes overlap on purpose. Exporting each convex brush on its own keeps every face the mapper drew, including faces buried inside walls. A weld pass, or a q3map2 `-bsp -meta` compile used only as a filter, drops the buried faces so Nanite and Lumen see the same shell the game draws. The `.map` remains the source either way. The BSP triangles are the check, not the authoring file.
 
-When the `.map` does not exist, q3map2 can still `-convert` a `.bsp` to ASE, and NetRadiant-custom can export the BSP as JSON. That path recovers triangles and shader names. Decompiling with `-convert -format map` drops most entities and loses texture alignment, so it is a last resort, not the porter's input. Flares (`MST_FLARE` in the BSP) are compiler-emitted sprites. Recreate one only where the new light does not already cover that lamp.
+When the `.map` does not exist, the porter reads the BSP draw surfaces. q3map2 can still `-convert` a `.bsp` to ASE, and NetRadiant-custom can export the BSP as JSON. That path recovers triangles and shader names. Decompiling with `-convert -format map` drops most entities and loses texture alignment, so it is a last resort, not the porter's input. Flares (`MST_FLARE` in the BSP) are compiler-emitted sprites. Recreate one only where the new light does not already cover that lamp. A lamp-flare quad baked into the world mesh is one section of that mesh. A billboard from the mesh origin aims it the wrong way. Each quad needs its own center.
+
+`misc_model` entities are compile-time. q3map bakes statues, skulls, torches, and similar props into the BSP. The picture of a stock map draws those BSP sections. A later phase can hide those triangles and place a new mesh at the entity origin. See Phase 7.
 
 Discard lightmaps for the Lumen build. An optional second import can bake the BSP lightmap into vertex color for a side-by-side check against OpenGL 2.
 
 Area masks and PVS can be ignored for culling. These maps are small by UE standards. Closed doors still have to hide the next room. That works when the door mesh fills the same hole as the BSP door. The test is visual: stand at a shut door and confirm the room beyond is not visible through a crack that Quake would have covered with an areaportal.
 
-Fog brushes become local fog volumes. Color and density come from `fogparms` on that shader. Surfaces tagged with a fog index fade toward that fog.
+Fog brushes become a distance fade while the camera is inside the brush. Color and density come from `fogparms` on that shader. UE's local fog volume is a sphere, so a box brush must not be turned into one. The imported fog cube stays hidden.
 
 Skies stay skyboxes. `skyparms` points at a set of images, often with scrolling cloud layers. Unreal Sky Atmosphere will not reproduce `q3dm17` or `q3dm6`. Build a sky material that pans those images. A physical sky is a later art choice per map, on top of the imported box.
 
 Portals and mirrors are rare in stock maps and common in mods. Represent a stock mirror as a planar reflection capture on that surface. A general recursive portal renderer is a separate project. Do it when a map that is actually in the shipping set needs it.
 
-Nanite is appropriate for opaque and masked world geometry. Translucent liquids, energy, glass, and grates that use blend rather than alpha test stay on ordinary static meshes. UE 5.9's faster Nanite culling and multi-view Nanite ray tracing apply to the opaque set with no extra content work.
+Nanite is appropriate for opaque and masked world geometry once LOD 0 can stay the full mesh. Enabling Nanite replaces LOD 0 with a reduced fallback, and that fallback is what the picture draws when Nanite is then switched off at runtime. The importer leaves Nanite off and checks that the saved triangle count is still the solid count. Translucent liquids, energy, glass, and grates that use blend rather than alpha test stay on ordinary static meshes either way.
+
+A full import that clears the destination and replaces the level also clears saved lights and material tweaks. Replacing meshes on a level that already has those tweaks is a mesh-only import: the picture level stays. The command is in [UE_REBUILD_IMPL.md](UE_REBUILD_IMPL.md).
 
 ## The picture has to stay on the clip
 
@@ -210,7 +240,9 @@ Two depths. Both are real options. They should not be mixed inside one map witho
 
 **Rebuild.** New topology, UVs, and textures, bound to a skeleton, with the MD3 used as the reference for proportions and for each animation range. UE 5.9 can keep quads on skeletal meshes through import and export, which helps the authoring loop. Nanite can draw skeletal meshes in 5.x. This is the actual remaster. It is character-art time: on the order of a few days per player if the brief is "same silhouette, new surface," and longer if clothing and faces are redesigned. Twenty-five models at a few days each is a few person-months before weapons and items.
 
-Weapons, projectiles, and pickups should be converted first. They are rigid or have a handful of frames. Rebuild the ones that sit against the camera (the view weapon) before the ones on the floor. The view weapon uses `RF_DEPTHHACK` and `RF_FIRST_PERSON`. In UE that is a foreground primitive with a clamped depth and a render pass that does not collide with the world camera's near plane. `RF_THIRD_PERSON` hides the body only in the eye view. The same flag still draws it in mirrors. Honor that when a mirror exists.
+A from-scratch model can ship. A cleaner model of Sarge, Visor, the railgun, or the rocket launcher is still id's design. MD3 frames exported from `pak0` are id's animation. A new clip on a new rig is the project's. Phase 7 is where that line is drawn for what a download may contain.
+
+Weapons, projectiles, and pickups should be converted first. They are rigid or have a handful of frames. Rebuild the ones that sit against the camera (the view weapon) before the ones on the floor. The view weapon uses `RF_DEPTHHACK` and `RF_FIRST_PERSON`. In UE that is a foreground primitive with a clamped depth and a render pass that does not collide with the world camera's near plane. Do not add a world-position offset to that gun. `RF_THIRD_PERSON` hides the body only in the eye view. The same flag still draws it in mirrors. Honor that when a mirror exists. The first-person body can stay hidden while still casting, so the view weapon does not lose the player's shadow.
 
 Skins (`default`, `red`, `blue`, and the per-model extras) are material slots, not extra meshes. Team color is `shaderRGBA` or a swapped skin. The bridge already knows which. Invisibility, quad, battle suit, and regen are extra ref entities with a custom shader and a scaled axis. Implement them as overlay materials on that instance. They are how players read powerups. They have to stay obvious.
 
@@ -238,11 +270,15 @@ Color management matters more than new features. Quake textures are treated as d
 
 OpenGL 2 deluxe and parallax maps are optional extras on top of stock art. They are not in the pk3s. Treat them as source material when someone has authored them, not as something the importer should invent.
 
+Phase 3 dresses the imported shell with these families: sky scroll, fog fade, liquid scroll, lava turb and wave, energy sheets, banner waves, torch frames, computer-screen letters, and the conduit pulse. The families that are on the picture, and the ones still open, are listed in [UE_REBUILD_IMPL.md](UE_REBUILD_IMPL.md).
+
+Phase 7 paints structural surfaces from scratch. Those materials are inspired by the retail colors and materials. They are not copies or upscales of `pak0` images. Copies and upscales stay out of the repo and out of the download.
+
 ## Lights
 
-Lumen replaces the lightmap and the light grid for the shipping look. Models pick up bounce and sky from the scene instead of a grid sample. That is the visible upgrade.
+Lumen replaces the lightmap and the light grid for the shipping look. Models pick up bounce and sky from the scene instead of a grid sample. That is the visible upgrade. The phase 3 exit is a glance match lit by Lumen. That exit is still open. Lumen stays off, and the color match stays held, until that hold is lifted. Do not retune lights to force the exit.
 
-Dynamic lights stay, because muzzle flashes, rockets, and BFG trails are gameplay communication. Map the Quake radius straight through the unit scale. Quake lights are unshadowed and additive. A Lumen point light with shadows and bounce is a different object. Start with unshadowed movable lights at the Quake radius so rocket lights do not turn a corridor into a new lighting design. Art can enable shadows per map after the match against the old renderer is done.
+Dynamic lights stay, because muzzle flashes, rockets, and BFG trails are gameplay communication. Map the Quake radius straight through the unit scale. Quake lights are unshadowed and additive. A Lumen point light with shadows and bounce is a different object. Start with unshadowed movable lights at the Quake radius so rocket lights do not turn a corridor into a new lighting design. Art can enable shadows per map after the match against the old renderer is done. Map lamps stay unshadowed. Shadow work, when it happens, uses a fill that is already in the picture, and it must not change that fill's intensity.
 
 Sun shadows from OpenGL 2 do not have a single source in the BSP. Outdoor maps get a directional light aimed to match the skybox. That aim is per-map data, stored next to the level.
 
@@ -252,21 +288,21 @@ Sun shadows from OpenGL 2 do not have a single source in the BSP. Outdoor maps g
 
 Particles, smoke, blood, bubbles, rail cores, rail rings, lightning, and beams arrive as ref entities and polys. Rebuild the stock set as Niagara systems or simple mesh components keyed by type and shader path. Parameters are the ones already on the entity: origin, old origin, radius, rotation, color, shader time. Do not resimulate them in UE. `cgame` already decided where they are.
 
-Decals: stop using `MarkFragments` clipped against BSP triangles. Those fragments will not sit on a rebuilt mesh. Send the mark as a point, a direction, a size, and a shader. UE projects a deferred decal onto the visible mesh. Lifetime and the cap on how many marks exist can stay where they are in `cgame`, with the bridge forwarding spawn and clear.
+Decals: stop using `MarkFragments` clipped against BSP triangles. Those fragments will not sit on a rebuilt mesh. Send the mark as a point, a direction, a size, and a shader. UE projects a deferred decal onto the visible mesh. Lifetime and the cap on how many marks exist can stay where they are in `cgame`, with the bridge forwarding spawn and clear. Wall bullet marks are not drawn yet.
 
-The 2D pass is how the existing HUD, menu, and console reach the screen without a UI rewrite. Record `DrawStretchPic` in order and replay it as textured quads after the 3D view. `RegisterFont` already rasterizes glyphs. Those textures travel as shaders. Console text then keeps working, including the drop-down and the chat.
+The 2D pass is how the existing HUD, menu, and console reach the screen without a UI rewrite. Record `DrawStretchPic` in order and replay it as textured quads after the 3D view. `RegisterFont` already rasterizes glyphs. Those textures travel as shaders. Console text then keeps working, including the drop-down and the chat. A console line has to start with `/` or `\` when the client would otherwise wrap it as chat.
 
-RoQ cinematics stay decoded in `code/client/cl_cin.c`. The bridge uploads the RGBA frame and UE draws it full-screen.
+RoQ cinematics stay decoded in `code/client/cl_cin.c`. The bridge uploads the RGBA frame and UE draws it full-screen. A cinematic on a map surface is separate and still waits.
 
 `RDF_HYPERSPACE` is a fullscreen warp during teleports. One post-process material.
 
-First-person gun, crosshair, and damage blobs have to draw over the world in the same way they do now. Depth-hack the gun. Draw the crosshair with the 2D pass so it is stable in the viewport.
+First-person gun, crosshair, and damage blobs have to draw over the world in the same way they do now. Depth-hack the gun. Draw the crosshair with the 2D pass so it is stable in the viewport. The 3D status-bar head is not drawn.
 
 ## Tooling
 
 The missing piece is a porter from a Radiant `.map` to Unreal assets. UE 5.9's Interchange and Python import glTF. They do not import Quake brushes. Writing that porter is the map half of this project.
 
-Put it in this repo as a small GPL program. It should shell out to q3map2 from GtkRadiant or NetRadiant-custom rather than fork that compiler into ioq3. q3map2 already parses both brush formats, subdivides patches, and numbers the inline models the same way the game does.
+Put it in this repo as a small GPL program. It should shell out to q3map2 from GtkRadiant or NetRadiant-custom rather than fork that compiler into ioq3. q3map2 already parses both brush formats, subdivides patches, and numbers the inline models the same way the game does. Do not reimplement q3map2. Do not require `.map` files for the retail set. `pak0` does not contain them.
 
 The porter:
 
@@ -277,9 +313,9 @@ The porter:
 5. Writes glTF: one world mesh, one mesh per moving brush entity, named with the BSP model index, plus a sidecar of lights, fog brushes, sky shader, and `misc_model` instances.
 6. Writes MD3s to glTF as morph frames or as a mesh plus sockets from the tags.
 7. Writes a manifest: BSP checksum, `.map` file hash, shader family per section, texture paths, skin to material slot.
-8. A Python step in the UE project imports that folder. The glTF is already in the meter space Interchange turns into the picture, so actor scale stays 1. Nanite is enabled on opaque sections, and inline models are placed as movable actors.
+8. A Python step in the UE project imports that folder. The glTF is already in the meter space Interchange turns into the picture, so actor scale stays 1. Inline models are placed as movable actors. Nanite stays off, and the saved triangle count has to match the solid count.
 
-Patch math also exists in `code/renderergl2/tr_curve.c` and `code/qcommon/cm_patch.c`. Call q3map2 for the numbers the compiler would have used, and keep those readers as the check that the tessellation matches the running game.
+Patch math also exists in `code/renderergl2/tr_curve.c` and `code/qcommon/cm_patch.c`. Call q3map2 for the numbers the compiler would have used, and keep those readers as the check that the tessellation matches the running game. On the BSP fallback, patches are the tessellation the BSP already stored.
 
 Human work after the tool runs:
 
@@ -289,116 +325,37 @@ Human work after the tool runs:
 - Aim the sun and the fog.
 - Run the BSP overlay check.
 
+The editor commandlet is the builder path. A player who does not install Unreal uses the picture's own first launch, which is phase 8 and is not built.
+
 ## Phases
 
-Estimates are one experienced person unless noted. They assume stock `baseq3` only, a private build that is allowed to use the retail pk3s, and the convert path for models. The rebuild path for characters is extra and called out.
+Estimates are one experienced person unless noted. They assume stock `baseq3` only, a private build that is allowed to use the retail pk3s, and the convert path for models. The rebuild path for characters is extra and called out. Which boxes are checked is in [UE_REBUILD_IMPL.md](UE_REBUILD_IMPL.md).
 
-**0. Spike, 3 to 5 weeks. Done.** UE 5.9 project, `q3dm1` only, converted world and one inline door, one player MD3 on the convert path, a localhost protocol with camera and a handful of entities, shared-texture or a throwaway window. Exit criterion: walk the map in ioquake3 and see the UE picture match the BSP within the silhouette tolerance, including the door moving. Met on `q3dm2`. Retail `q3dm1` has no `func_door`.
+**0. Spike, 3 to 5 weeks.** UE 5.9 project, one converted world and one inline door, one player MD3 on the convert path, a localhost protocol with camera and a handful of entities, shared-texture or a throwaway window. Exit criterion: walk the map in ioquake3 and see the UE picture match the BSP within the silhouette tolerance, including the door moving. Retail `q3dm1` has no `func_door`, so the door check is another map.
 
-**1. Host, 8 to 12 weeks. Done.** `renderer_unreal`, the versioned protocol, UE as the window, input forwarded back, 2D quad replay, cinematic upload, dynamic lights, first-person depth. Exit criterion: connect to an existing dedicated server and play `q3dm1` with the old HUD. Met locally.
+**1. Host, 8 to 12 weeks.** `renderer_unreal`, the versioned protocol, UE as the window, input forwarded back, 2D quad replay, cinematic upload, dynamic lights, first-person depth. Exit criterion: connect to an existing dedicated server and play `q3dm1` with the old HUD.
 
-**2. Map porter, 8 to 12 weeks. BSP half done.** `.map` parse, brush faces and UVs, patch tessellation through q3map2, buried-face filter, one mesh per `func_*`, MD3 morph or VAT, skins, shader-family assignment, checksum manifest, Python import. BSP `-convert` only for maps that have no `.map`. Nanite stays off: enabling it replaces LOD 0 with a reduced fallback. Exit criterion: a batch run over every stock map that has a `.map`, a written list of the retail maps that had only a `.bsp`, and a failure report for both. The list and the BSP batch are done. The `.map` batch is empty because `pak0` has no Radiant files and q3map2 was not run.
+**2. Map porter, 8 to 12 weeks.** `.map` parse, brush faces and UVs, patch tessellation through q3map2, buried-face filter, one mesh per `func_*`, MD3 morph or VAT, skins, shader-family assignment, checksum manifest, Python import. BSP `-convert` only for maps that have no `.map`. Nanite stays off. Exit criterion: a batch run over every stock map that has a `.map`, a written list of the retail maps that had only a `.bsp`, and a failure report for both.
 
-**3. Look, 6 to 10 weeks, programmer plus a technical artist. Started.** Material families, sky domes, fog, Niagara stand-ins for rails, lightning, plasma, smoke, blood, and shells, unshadowed dynamic lights, color match against OpenGL 2 stills of `q3dm1` and `q3dm6`. Exit criterion: a deathmatch on those two maps that reads as Quake III at a glance, lit by Lumen. Albedo, blend modes, and a sky dome are checked on `q3dm2`. A fog volume is checked on `q3dm4`. A bot match on `q3dm1` and `q3dm6` drew effects. The exit is not met.
+**3. Look, 6 to 10 weeks, programmer plus a technical artist.** Material families, sky domes, fog, Niagara stand-ins for rails, lightning, plasma, smoke, blood, and shells, unshadowed dynamic lights, color match against OpenGL 2 stills of `q3dm1` and `q3dm6`. Exit criterion: a deathmatch on those two maps that reads as Quake III at a glance, lit by Lumen. That exit is open. Lumen is off, and the color match is held.
 
-**4. Stock set, 8 to 14 weeks of art on top of the batch convert. Not started.** Two artists land at the short end. Alignment overlay on every map, sun and fog, crack and silhouette fixes, view weapons, all 25 player models on the convert path, items and weapons. Exit criterion: the retail map list loads and a full match can be played on each.
+**4. Stock set, 8 to 14 weeks of art on top of the batch convert.** Two artists land at the short end. Alignment overlay on every map, sun and fog, crack and silhouette fixes, view weapons, all 25 player models on the convert path, items and weapons. One retail map at a time. Exit criterion: the retail map list loads and a full match can be played on each.
 
-**5. Model remaster, optional, not started.** A few person-months of character work. Skeletal rebuild of the 25 players and the view weapons. Not required to prove the host. Do it after phase 4 so animation parity is judged against a picture that already matches. This is the player and view-weapon half of phase 7, under the same silhouette rules.
+**5. Model remaster, optional.** A few person-months of character work. Skeletal rebuild of the 25 players and the view weapons. Not required to prove the host. Do it after phase 4 so animation parity is judged against a picture that already matches. This is the player and view-weapon half of phase 7, under the same silhouette rules.
 
-**6. Team Arena, optional, not started.** Roughly half of phases 2 through 4 again. Same tools, new content. Missionpack shaders add a few families (the nailgun and the proxy effects). Budget a few weeks of importer fixes before the art pass.
+**6. Team Arena, optional.** Roughly half of phases 2 through 4 again. Same tools, new content. Missionpack shaders add a few families (the nailgun and the proxy effects). Budget a few weeks of importer fixes before the art pass.
 
-**7. Modern picture, after phase 4, not started.** The structural shell stays the BSP, so movement and shots stay exact. Ornaments, effects, surfaces, players, and weapons are remade. The new art is inspired by the retail map and is not a copy or an upscale of it. A showcase map is the first exit. The retail set is the same pass repeated. See Phase 7.
+**7. Modern picture, after phase 4.** The structural shell stays the BSP, so movement and shots stay exact. Ornaments, effects, surfaces, players, and weapons are remade. The new art is inspired by the retail map and is not a copy or an upscale of it. A showcase map is the first exit. The retail set is the same pass repeated. See Phase 7.
 
-**8. Deliver, after one phase 7 map, not started.** The download is the two programs and the phase 7 materials. On first launch the picture reads that player's Steam `pak0`, builds the map geometry on their disk, and applies the shipped materials. They do not install Unreal or Visual Studio. The geometry is not in the download. See Phase 8.
+**8. Deliver, after one phase 7 map.** The download is the two programs and the phase 7 materials. On first launch the picture reads that player's Steam `pak0`, builds the map geometry on their disk, and applies the shipped materials. They do not install Unreal or Visual Studio. The geometry is not in the download. See Phase 8.
 
 A single showcase map, stopped at phase 3, is a reasonable end if the question is "does this look worth it." The full retail set is phase 4. Phase 7 is the modern pass on a map that already plays. Phase 8 is how a player who does not build the project gets that pass.
 
-## Phase 0
-
-Done. The exit was checked on `q3dm2`, the smallest stock map with a `func_door`.
-
-- `renderer_unreal` publishes the world, one inline model, and one player family on `127.0.0.1:27971`.
-- `ue_spike_view` draws that stream. `misc/ue_spike/Ioq3Spike` is the UE 5.9 project and has been run with `-game`.
-- A live `q3dm2` view showed the BSP halls, Uriel `lower.md3` and `upper.md3`, and door `*1`. Touching the door moved its origin from 0 to about 140 cm along X.
-- `q3dm1` has no inline brush model. Its world still loads: 18736 verts, 16619 triangles. A downward view lit 333611 of 518400 pixels.
-- Door `*1` is 24 verts. Shifting it 64 units changed 56979 framebuffer bytes, with 45312 door pixels in view.
-- The default head is Sarge, a different family from Uriel, so the head mesh was not sent.
-- The first picture used a flat color from the face normal. Phase 1 replaced that with emissive materials. Setup is in `rebuild_readme.md`.
-
-```
-build-spike\Release\ue_spike_view.exe
-build-spike\Release\ioquake3.exe +set fs_basepath "D:\SteamLibrary\steamapps\common\Quake 3 Arena" +set cl_renderer unreal +set sv_pure 0 +set s_initsound 0 +devmap q3dm2
-```
-
-`ue_spike_view --selftest maps/q3dm1.bsp` checks the world. The same command on `q3dm2.bsp` checks the door. The viewer raster is software and will hitch the game while it fills the frame.
-
-## Phase 1
-
-Done. The exit was checked locally.
-
-- On Windows `renderer_unreal` launches the UE 5.9 picture once, hides the SDL window, and reads mouse and keys from that window back into `Com_QueueEvent`. Closing the picture stays closed.
-- A checked `q3dm2` run showed the halls in first person and moved the camera from walk and look in the Unreal window.
-- 2D draws are sent after the 3D scene. TGA, PNG, and JPEG `gfx` images, or the first `map` in a shader, are uploaded once and drawn with alpha in the 1280x720 window. A missing image is skipped.
-- The view weapon is `models/weapons2/machinegun/machinegun.md3`, drawn in front of the world. Retail `*_hand.md3` files are tags only, so there is no fist. The local body stays hidden. The 3D status-bar head is not drawn, because that icon camera was replacing the player view.
-- Dynamic lights are unshadowed point lights on the emissive color. A fullscreen RoQ is uploaded and drawn with the 2D quads. A cinematic on a map surface still waits for world materials.
-- `ioq3ded` served `q3dm1` on `127.0.0.1:27960`. The Unreal client joined. The picture showed the arena hall, the rocket launcher, and the old HUD (health, armor, ammo, weapon bar, crosshair).
-
-## Phase 2
-
-The BSP half is done. The Radiant half is parked.
-
-Done:
-
-- `ue_porter` lists every `maps/*.bsp` with no sibling `.map`. Steam `pak0.pk3` was 31 BSP-only maps, 0 Radiant files, and 0 failures. The report is `misc/ue_porter/retail-bsp-only.txt`. `q3dm1` is 18736 verts and no inline model. `q3dm2` is 27826 verts and door `*1`.
-- `ue_porter export` writes one BSP as glTF plus a shader manifest. Positions are meters `(qx, qz, -qy) * 0.0254`. Indices are swapped once. A checked export matched the live counts: `q3dm2` world 27826 verts and 26521 tris, inline `*1` and `*2` each 24 verts and 12 tris, crc `5dcae1f4`. `q3dm1` is 18736 verts and 16619 tris.
-- Families come from `scripts/*.shader`: `surfaceparm sky`, `skyparms`, and `blendFunc`. A surface with no script stays opaque. A checked `q3dm2` pass read 1399 definitions from 27 scripts. The toxic sky is `sky`, the pool light is `additive`, and `textures/gothic_wall/oct20clava` stays opaque because that wall has no script.
-- The `q3dm2` manifest lists the entity lump without baking origins into vertices: worldspawn message House of Pain, 79 lights, 27 `misc_model` props, and doors `*1` and `*2`. Sky is `textures/skies/toxicskytim_dm5`.
-- Fog brushes are axial bounds in Quake units. `q3dm2` has none. `q3dm4` has one, `textures/sfx/xdensegreyfog`, on 197 surfaces. `q3dm9` has six, and those surface counts match the BSP.
-- `model` and `model2` MD3s are separate glTF files when they are in `pak0.pk3` through `pak8.pk3`. `q3dm2` names 10 and none are in the paks. `q3dm0` wrote `fembotbig.md3` (417 verts, 1 frame) and `xray.md3` (405 verts, 1 frame).
-- `ue_porter batch` exported all 31 BSPs. `misc/ue_porter/retail-bsp-export.txt` says 31 exports, 0 failures, and the world vert counts match the list. The `.map` line is 0 maps because q3map2 was not run. q3map2 is not reimplemented.
-- `ue_porter md3` writes morph targets, frame 0 at weight 0, and tag sockets. Checked sarge: lower 363 verts and 191 frames, upper 328 verts, head 108 verts. `machinegun.md3` is 188 verts and one frame. `machinegun_hand.md3` is tags only. A multi-frame file adds one joint named `md3` so UE 5.9 keeps the morphs on a skeletal mesh. Skin lines name the material slot. Sarge `lower_default.skin` puts `l_legs` on slot 0.
-- `misc/ue_porter/import_gltf.py` imports into `/Game/Porter`. Nanite stays off on every mesh, and the import fails if the saved triangle count is not the solid count. World actors are static. Inline actors are movable. Scale stays 1. `IOQ3_PORTER_MESH_ONLY=1` replaces the meshes and does not rewrite the picture level. A checked sarge `lower.md3` import wrote `/Game/Porter/lower_picture`: 336 tris, 190 morph targets, Nanite off, frame 0. Interchange reported 387 vertices against 363 in the glTF. The imported level stores `ioq3.bsp_crc`. The checked `q3dm2` value is `5dcae1f4`. The live picture still starts on `/Engine/Maps/Entry`. Geometry and textures stay outside the repo.
-
-Not done: brush faces, patch tessellation through q3map2, and the buried-face filter. Retail `pak0` has no `.map` to feed that path.
-
-## Phase 3
-
-Started. Albedo, blend modes, and a sky dome are on `q3dm2`. One fog volume is on `q3dm4`. The look exit is not met.
-
-Done:
-
-- Each texture is one glTF material. The first map image is copied beside the glTF as base color and emissive. A `.tga` is written as PNG. A shader path that ends in `.tga` is also tried as `.jpg`.
-- Nanite allows 64 sections, so the opaque world is `model0` and `model0_2`.
-- A checked import kept the solid triangles: 20877 and 2318 on those two meshes, and 8 and 4 on each inline model. All 94 images imported. Unreal still drops the zero-area triangles (432 opaque, 104 blend) from the raw 23627 opaque triangles and the remaining blend triangles.
-- World stays static, inlines stay movable, scale stays 1, and the level checksum is still `5dcae1f4`.
-- Translucent shaders import as alpha blend and additive shaders add the albedo. A checked `q3dm2` import set `model0_blend` to 7 translucent slots and 5 additive slots, 2674 solid tris. Each door blend slot is translucent.
-- Sky triangles are left out of the blend mesh. A sphere just outside the world bounds is a mesh named `sky`, using the first sky image (`textures/skies/bluedimclouds`). UVs repeat 3 by 2. The picture scrolls that dome. There is no second sky layer. The checked import kept that dome static, scale 1, Nanite off, one opaque slot, 740 solid tris out of 768.
-- Fog brushes spawn as translucent unlit boxes on the axial bounds. UE's local fog volume is a sphere and forces a uniform scale, so a flat brush would become a ball. The box is inset 2 Quake units. The picture hides that box and fades the view by distance while the camera is inside the brush. A checked `q3dm4` import wrote `/Game/Porter/q3dm4_picture`, checksum `5b588973`, and one volume for `textures/sfx/xdensegreyfog` (mins -640 -1024 -384, maxs 256 -512 -256, color 0.7 0.7 0.7, depth 1700). `q3dm2` has no fog.
-- Nanite stays off. A checked mesh-only reimport kept the solid counts: `q3dm1` `model0` 13689, `q3dm2` `model0` 20877 and `model0_2` 2318, `q3dm4` `model0` 22087, `q3dm6` `model0` 26709. The picture levels were not rewritten. With Nanite left on, `q3dm1` had been drawing a 3165-triangle fallback and the statues came apart.
-
-- Effect records ride the frame: rail, lightning, plasma, smoke, blood, shell, and sprite. Beams are additive tubes. Puffs are camera-facing quads, and plasma, smoke, blood, shells, and sprites also get a Niagara puff. A checked `q3dm1` bot match logged `fx 1 kind 3` (plasma) and the door-hall still showed that puff in the doorway. A checked `q3dm6` match logged `niagara puff system loaded`, `niagara stand-in on 6 effects`, and `fx 6 kind 6` (a shell). The corner still did not have a player in frame. Shells are not also sent as models.
-- `q3dm1` and `q3dm6` stream from `/Game/Porter`. Opaque emissive is 0.45. Map-light colors are stored by named channel. A horizontal fill (`ioq3_fill`, intensity 8.5) plus a weaker downward fill (`ioq3_fill_down`, saved at 1.25 and raised to 4 in the picture) lights the halls. Lumen is off. The column light in the stills is that fill, not a measured bounce.
-- Liquid, slime, and water blends scroll. Lava runs its turb and its vertex wave. `firegorre` sits under the energy sheets. Banners wave. Torch frames crossfade. Computer screens cycle their letters. `x_conduit` keeps its panel and adds the two-frame fade plus the two mirrored pulses. A `q3dm6` session logged `conduit 1`. Closing the picture window quits ioquake3. The console accepts `/` and `-`.
-- Against the OpenGL 2 `q3dm1` still (`r_hdr 1`, 1280x720, `setviewpos 672 1149 96 90`), the door hall now reads as the Arena gate. Sampled thirds: floor about 70,30,11 against 73,29,7, a near column about 138,71,34 against 148,87,38, and the ceiling about 91,54,29 against 38,18,6. The ceiling is warm, not white.
-- The OpenGL 2 `q3dm6` still is the lava arch at eye (-200, 224) yaw 90. That eye sits inside a visual face. An open view at about (-220, 270) yaw 90 shows the arch edge, the stone wall, and the wood base. It is not the same framing, and the wall sconce still clips.
-
-Not done: the glance exit. The `q3dm1` ceiling is still about twice the OpenGL still, and that color match is parked while Lumen stays off. `q3dm6` has no paired lava-arch frame. A player in the match is still the live vertex-color mesh. Blend surfaces are not lightmap-lit. Lamp flares (`slamp3`, `gratelamp_flare`) are still baked quads and do not face the camera. Wall bullet marks are not drawn.
-
-## Phase 4
-
-Not started. The 31-map glTF batch exists. Playing each retail map in the Unreal picture does not.
-
-## Phase 5
-
-Not started. The skeletal players and view weapons are the character half of phase 7.
-
-## Phase 6
-
-Not started.
+Rough total for a faithful visual host of stock Arena, converted meshes, Lumen, old HUD: on the order of 8 to 12 person-months of engineering and technical art, plus 2 to 4 person-months of environment cleanup. A true model remaster is additional character art, not additional engine work. Phase 7 is further art on top of that host. AI shortens the texture and mesh iteration. The overlay check and the gameplay comparison stay a person's job, one map at a time.
 
 ## Phase 7
 
-Not started. This pass starts after a map already plays in the picture. It does not change the game.
+This pass starts after a map already plays in the picture. It does not change the game.
 
 The structural shell is the blockout: floors, walls, ceilings, doors, and the other faces a player walks on or shoots. AI proposes the new surfaces, and UE is where they are assembled: materials, Nanite detail, Niagara, and lights. A person accepts a result only when that shell still matches the BSP overlay. The new images are painted from scratch and may only be inspired by the retail colors and materials. A copy or an upscale of a `pak0` image stays out of the repo. The shell itself stays out too. Phase 8 builds that shell on the player's machine.
 
@@ -425,15 +382,19 @@ What stays:
 - Gameplay lights. Muzzle flashes, rockets, and BFG trails stay unshadowed and additive at the Quake radius. Extra lights are dressing and must not hide those reads.
 - The protocol and the VM. This phase is content on the picture that phases 2 and 3 already feed.
 
-Exit criterion: play a match on the rebuilt map with the stock rules and the stock `.bsp`. Doors, jumps, teleporters, and shot endpoints match the unrebuild map. The overlay lists no silhouette break. The picture reads as a modern version of that map, including one player, one view weapon, and the common effects. One showcase map meets the exit. The other retail maps repeat the same check. The materials are project art. The geometry they sit on is still the retail shell, and phase 8 is what ships that pair.
+An original remake map and a remake of a stock map are different. A new layout this project designs can be shipped. A room-for-room recreation of `q3dm1` or `q3dm6`, even with new textures, is still id's map and cannot go in a public download. Requiring Steam does not license that redistribution.
+
+Exit criterion: play a match on the rebuilt map with the stock rules and the stock `.bsp`. Doors, jumps, teleporters, and shot endpoints match the unrebuilt map. The overlay lists no silhouette break. The picture reads as a modern version of that map, including one player, one view weapon, and the common effects. One showcase map meets the exit. The other retail maps repeat the same check. The materials are project art. The geometry they sit on is still the retail shell, and phase 8 is what ships that pair.
+
+The work list for one showcase map, and the rule that the next map waits on the showcase match, is in [UE_REBUILD_IMPL.md](UE_REBUILD_IMPL.md).
 
 ## Phase 8
 
-Not started. This pass starts after one phase 7 map has materials worth handing to someone else. It does not remake the art, and it does not put the map mesh in the download.
+This pass starts after one phase 7 map has materials worth handing to someone else. It does not remake the art, and it does not put the map mesh in the download. It is not built.
 
 The player gets two programs: the ioquake3 build and the packaged picture. They already have Quake III. `fs_basepath` points at that Steam folder. On the first launch of a map, the picture finds no local level, reads that `pak0`, and builds the same shell the porter already builds: full triangle count, Nanite off, BSP checksum stored. The shipped materials then replace the retail images on that shell. A later launch uses the level already written on that machine.
 
-The editor commandlet stays the path a builder uses. The picture's first launch is the path everyone else uses, so Unreal Editor is not part of the download. The level is written under the player's picture data, the same place `Content/Porter` occupies on a builder's machine, and it is still left out of git and out of the zip.
+The editor commandlet stays the path a builder uses. The picture's first launch is the path everyone else uses, so Unreal Editor and Visual Studio are not part of the download. The level is written under the player's picture data, the same place `Content/Porter` occupies on a builder's machine, and it is still left out of git and out of the zip.
 
 What ships:
 
@@ -449,7 +410,7 @@ Exit criterion: a machine with only the zip and Steam Quake III starts `ioquake3
 
 Players and view weapons that are still the converted MD3s keep arriving from the client, which reads Steam. Phase 7 replacements of those meshes ship with the picture only when the mesh is new work, not a clean copy of Sarge, Visor, or a stock gun.
 
-Rough total for a faithful visual host of stock Arena, converted meshes, Lumen, old HUD: on the order of 8 to 12 person-months of engineering and technical art, plus 2 to 4 person-months of environment cleanup. A true model remaster is additional character art, not additional engine work. Phase 7 is further art on top of that host. AI shortens the texture and mesh iteration. The overlay check and the gameplay comparison stay a person's job, one map at a time.
+The launch checks are in [UE_REBUILD_IMPL.md](UE_REBUILD_IMPL.md).
 
 ## Risks
 
@@ -457,7 +418,7 @@ Rough total for a faithful visual host of stock Arena, converted meshes, Lumen, 
 
 **Shader long tail.** A few stock shaders do something odd (a camera-facing banner, a scrolling energy tube, a deforming flag) and will look dead on the generic opaque material. The importer should emit a list of shaders that used `deformVertexes`, `tcMod turb`, `animMap`, or a non-opaque blend, and a person should assign those by hand. Expect a few dozen, not a thousand.
 
-**Nanite and translucency.** Liquids, shells, and energy are ordinary meshes. Putting them on Nanite produces the wrong blend. The importer chooses from the material family, not from a global "enable Nanite" switch.
+**Nanite and translucency.** Liquids, shells, and energy are ordinary meshes. Putting them on Nanite produces the wrong blend. The importer chooses from the material family, not from a global "enable Nanite" switch. The opaque shell stays non-Nanite as well, until enabling Nanite no longer replaces LOD 0.
 
 **Scale and exposure.** A wrong scale makes Lumen and the camera near plane fight the map. Lock 2.54 and check the player height in the first week.
 
@@ -465,11 +426,13 @@ Rough total for a faithful visual host of stock Arena, converted meshes, Lumen, 
 
 **Latency.** Input through UE and pictures back from UE can add a frame. Measure mouse look on the spike before building the rest. If it feels worse than OpenGL 2, fix the loop before converting maps.
 
-**No Radiant source for the retail set.** The porter is built for `.map` files. `pak0.pk3` does not contain them. Until a `.map` turns up, those 35 levels take the BSP fallback, which is a faithful shell and a weaker starting point for a rebuild (no brush groups, no original curve lattice, weaker UVs). Mods that ship their `.map` are the easier input.
+**No Radiant source for the retail set.** The porter is built for `.map` files. `pak0.pk3` does not contain them. Until a `.map` turns up, those levels take the BSP fallback, which is a faithful shell and a weaker starting point for a rebuild (no brush groups, no original curve lattice, weaker UVs). Mods that ship their `.map` are the easier input.
 
 **Mods without a picture.** A pk3 that has only a new `.bsp` shows collision and no mesh until the porter has run. That is acceptable inside this scope. State it wherever the host is documented.
 
 **UE6.** Keep the applicator as "set transforms, set material parameters, draw quads." Avoid building rules in Blueprints or the Actor framework. Those go away in UE6. Rendering, Nanite, Lumen, Interchange, and Python are the parts worth depending on.
+
+**Color match held.** The glance exit asks for Lumen and a still that matches OpenGL 2. Forcing that by retuning lights, or by turning Lumen on while the ceiling is still wrong, would record a match the picture does not have. Leave both held.
 
 ## Rights
 
@@ -477,7 +440,13 @@ The published engine work is GPL, the same way ioquake3 is. That covers `rendere
 
 The Unreal picture is a second program under Epic's EULA. Its source can be published next to the GPL tree, in `misc/ue_spike`, and anyone who builds it accepts that EULA. Epic's December 2026 terms allow distributing engine source. They do not let that program be relicensed as GPL, and they do not let it be linked into `ioquake3.exe`. One combined GPL binary is not available. The open project is two programs that talk over the protocol.
 
-Quake III textures, music, maps, models, and the other retail data stay on the ioquake3 rule. They are not in this repo, and they are not GPL. Playing needs a real copy of the game. Point `fs_basepath` at that install, the same way a normal ioquake3 build does. The picture reads the assets the client already loaded from those pk3s. Re-exporting a map into Unreal does not create a right to upload those textures or that geometry. A public download of a rebuilt `q3dm6` is still a derivative of id's map. A machine that already has a legal copy can use that copy. Art this project owns, or a pack that allows derivatives, is what can be shipped as a download. Phase 8 is that split: the download carries the programs and the new materials, and the player's `pak0` supplies the shell.
+Quake III textures, music, maps, models, and the other retail data stay on the ioquake3 rule. They are not in this repo, and they are not GPL. Playing needs a real copy of the game. Point `fs_basepath` at that install, the same way a normal ioquake3 build does. The picture reads the assets the client already loaded from those pk3s. Re-exporting a map into Unreal does not create a right to upload those textures or that geometry.
+
+id's Quake III tools terms allow free non-commercial New Creations that run only with the full game and must not put id's original assets in the pk3. GtkRadiant says do not redistribute id-copyrighted material. Texture packs people share are image-only and leave the BSP on the player's disk. `Content/Porter` is the map mesh itself and is not that kind of mod.
+
+A public download of a rebuilt `q3dm6` is still a derivative of id's map. A machine that already has a legal copy can use that copy. Art this project owns, or a pack that allows derivatives, is what can be shipped as a download. Phase 8 is that split: the download carries the programs and the new materials, and the player's `pak0` supplies the shell.
+
+Stock Quake III maps, and remakes that keep the original rooms, cannot be publicly packaged even if Steam is required. Each player imports from their own `pak0` or sees the colored fallback. Gameplay still uses Steam for collision, weapons, sounds, HUD, player models, and pk3 checksums. Original geometry and art owned by the project can cook into the picture and ship.
 
 ## What this does not buy
 
@@ -489,4 +458,4 @@ The host will not make an arbitrary 2004 mod pretty. It will make the stock pict
 
 Before any of the phases: choose convert or rebuild for the first milestone, and choose which single map is the spike.
 
-Recommendation: convert, `q3dm1`, then `q3dm6` as the look target. `q3dm1` is small and has movers. `q3dm6` has patches, a strong sky, and the lighting that will show whether Lumen helps or fights the art. Leave skeletal rebuilds and Team Arena until that match is fun to look at.
+Recommendation: convert, `q3dm1`, then `q3dm6` as the look target. `q3dm1` is small. `q3dm6` has patches, a strong sky, and the lighting that will show whether Lumen helps or fights the art. Leave skeletal rebuilds and Team Arena until that match is fun to look at. The spike that was actually checked used `q3dm2` for the door, because retail `q3dm1` has no `func_door`. That check is in [UE_REBUILD_IMPL.md](UE_REBUILD_IMPL.md).

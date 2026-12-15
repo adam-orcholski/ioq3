@@ -69,7 +69,7 @@ your project. We're looking forward to hearing about it.
 
 ## Unreal picture
 
-This branch keeps [ioquake3](https://github.com/ioquake/ioq3) as the game. A second program, `misc/ue_spike/Ioq3Spike`, draws the view in Unreal Engine 5.9. ioquake3 still runs the match. The picture is Windows only. The phase notes are in `rebuild.md` and `rebuild_readme.md`.
+This branch keeps [ioquake3](https://github.com/ioquake/ioq3) as the game. A second program, `misc/ue_spike/Ioq3Spike`, draws the view in Unreal Engine 5.9. ioquake3 still runs the match. The picture is Windows only. The idea is in `UE_REBUILD_PLAN.md`. The steps and the checked details are in `UE_REBUILD_IMPL.md`.
 
 You need a legal copy of Quake III Arena. The pk3 files are not in this repo. Maps you import into Unreal are retail data. Leave them out of git. `Content/Porter` is already ignored.
 
