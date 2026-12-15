@@ -58,6 +58,29 @@ unsigned char *UE_PackHello( int *outLen ) {
 	return UE_Finish( p, 12, outLen );
 }
 
+unsigned char *UE_PackMap( const char *name, int *outLen ) {
+	int nameLen = 0;
+	int payloadLen;
+	unsigned char *p;
+	if ( name ) {
+		nameLen = (int)strlen( name );
+	}
+	if ( nameLen > UE_NAME_MAX ) {
+		nameLen = UE_NAME_MAX;
+	}
+	payloadLen = 4 + 2 + nameLen;
+	p = UE_Alloc( payloadLen );
+	if ( !p ) {
+		return NULL;
+	}
+	UE_PutU32( p, UE_MSG_MAP );
+	UE_PutU16( p + 4, (unsigned)nameLen );
+	if ( nameLen > 0 ) {
+		memcpy( p + 6, name, (size_t)nameLen );
+	}
+	return UE_Finish( p, payloadLen, outLen );
+}
+
 unsigned char *UE_PackMesh( const ueMesh_t *mesh, int *outLen ) {
 	int nameLen = UE_NameLen( mesh->name );
 	int vertBytes = mesh->numVerts * (int)sizeof( ueVertex_t );
@@ -113,6 +136,8 @@ unsigned char *UE_PackFrame( const ueFrame_t *frame, int *outLen ) {
 	}
 	payloadLen += 2;
 	payloadLen += frame->numLights * ( 3 + 1 + 3 ) * 4;
+	payloadLen += 2;
+	payloadLen += frame->numFx * 40;
 
 	p = UE_Alloc( payloadLen );
 	if ( !p ) {
@@ -177,6 +202,33 @@ unsigned char *UE_PackFrame( const ueFrame_t *frame, int *outLen ) {
 		w += 4;
 		for ( k = 0; k < 3; k++ ) {
 			UE_PutF32( w, frame->lights[L].color[k] );
+			w += 4;
+		}
+	}
+	UE_PutU16( w, (unsigned)frame->numFx );
+	w += 2;
+	for ( e = 0; e < frame->numFx; e++ ) {
+		const ueFx_t *fx = &frame->fx[e];
+		int k;
+		UE_PutU16( w, (unsigned)fx->kind );
+		w += 2;
+		UE_PutU16( w, 0 );
+		w += 2;
+		w[0] = fx->rgba[0];
+		w[1] = fx->rgba[1];
+		w[2] = fx->rgba[2];
+		w[3] = fx->rgba[3];
+		w += 4;
+		UE_PutF32( w, fx->radius );
+		w += 4;
+		UE_PutF32( w, fx->rotation );
+		w += 4;
+		for ( k = 0; k < 3; k++ ) {
+			UE_PutF32( w, fx->origin[k] );
+			w += 4;
+		}
+		for ( k = 0; k < 3; k++ ) {
+			UE_PutF32( w, fx->end[k] );
 			w += 4;
 		}
 	}

@@ -20,6 +20,14 @@ of eight floats (x, y, w, h, s1, t1, s2, t2), four color bytes, and a
 u32 image handle. Coordinates are in the virtual window. t = 0 is the
 top of the image, matching the 2D stretch pics. A RoQ frame uses the
 same image packet with a handle at or above 3000, then a quad.
+
+Map (7) is the BSP that was just loaded: u16 name length, then the name
+bytes (maps/q3dm1.bsp). The picture uses it to open a porter level.
+
+A frame may continue after the lights with u16 effect count, then that
+many 40-byte records: u16 kind, u16 unused, four color bytes, f32 radius,
+f32 rotation, origin xyz, end xyz. Kinds are rail core, lightning, plasma,
+smoke, blood, shell, and sprite. An older picture stops after the lights.
 ===========================================================================
 */
 #ifndef UE_PROTO_H
@@ -37,6 +45,16 @@ same image packet with a handle at or above 3000, then a quad.
 #define UE_MSG_INPUT	4	/* picture -> renderer */
 #define UE_MSG_IMAGE	5	/* renderer -> picture */
 #define UE_MSG_QUADS	6	/* renderer -> picture */
+#define UE_MSG_MAP	7	/* renderer -> picture, bsp name */
+
+#define UE_SPIKE_MAX_FX	160
+#define UE_FX_RAIL	1
+#define UE_FX_LIGHTNING	2
+#define UE_FX_PLASMA	3
+#define UE_FX_SMOKE	4
+#define UE_FX_BLOOD	5
+#define UE_FX_SHELL	6
+#define UE_FX_SPRITE	7
 
 #define UE_INPUT_KEY	1	/* u16 key, u8 down */
 #define UE_INPUT_MOUSE	2	/* i16 dx, i16 dy */
@@ -77,6 +95,15 @@ typedef struct ueLightMsg_s {
 	float	color[3];
 } ueLightMsg_t;
 
+typedef struct ueFx_s {
+	int		kind;
+	unsigned char	rgba[4];
+	float		radius;
+	float		rotation;
+	float		origin[3];
+	float		end[3];
+} ueFx_t;
+
 typedef struct ueFrame_s {
 	float		origin[3];
 	float		axis[9];
@@ -88,10 +115,13 @@ typedef struct ueFrame_s {
 	ueDrawEnt_t	ents[UE_SPIKE_MAX_ENTS];
 	int		numLights;
 	ueLightMsg_t	lights[UE_SPIKE_MAX_LIGHTS];
+	int		numFx;
+	ueFx_t		fx[UE_SPIKE_MAX_FX];
 } ueFrame_t;
 
 /* Returned buffers are malloc'd. Caller frees them. */
 unsigned char *UE_PackHello( int *outLen );
+unsigned char *UE_PackMap( const char *name, int *outLen );
 unsigned char *UE_PackMesh( const ueMesh_t *mesh, int *outLen );
 unsigned char *UE_PackFrame( const ueFrame_t *frame, int *outLen );
 

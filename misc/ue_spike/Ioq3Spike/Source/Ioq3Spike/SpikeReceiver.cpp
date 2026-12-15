@@ -8,9 +8,14 @@
 #include "Engine/GameViewportClient.h"
 #include "Engine/Texture2D.h"
 #include "GameFramework/HUD.h"
+#include "Components/SkyLightComponent.h"
+#include "Engine/LevelStreamingDynamic.h"
+#include "GameFramework/InputSettings.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerInput.h"
 #include "Materials/Material.h"
+#include "NiagaraComponent.h"
+#include "NiagaraSystem.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionVertexColor.h"
@@ -19,6 +24,8 @@
 #include "Sockets.h"
 #include "SocketSubsystem.h"
 #include "IPAddress.h"
+#include "Misc/FileHelper.h"
+#include "UnrealClient.h"
 
 namespace
 {
@@ -29,7 +36,15 @@ namespace
 	constexpr uint32 MsgFrame = 3;
 	constexpr uint32 MsgImage = 5;
 	constexpr uint32 MsgQuads = 6;
+	constexpr uint32 MsgMap = 7;
 	constexpr int32 NameMax = 64;
+	constexpr int32 FxRail = 1;
+	constexpr int32 FxLightning = 2;
+	constexpr int32 FxPlasma = 3;
+	constexpr int32 FxSmoke = 4;
+	constexpr int32 FxBlood = 5;
+	constexpr int32 FxShell = 6;
+	constexpr int32 FxSprite = 7;
 
 	UTexture2D* MakeRgbaTexture(UObject* Outer, int32 W, int32 H, const uint8* Rgba)
 	{
@@ -155,6 +170,116 @@ namespace
 		Material->ForceRecompileForRendering();
 		return Material;
 	}
+
+	/* Rails, bolts, and puffs are unlit. Additive kinds add, smoke and blood blend. */
+	UMaterial* MakeFxMaterial(UObject* Outer, const FName Name, const EBlendMode Mode)
+	{
+		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
+		UMaterialExpressionVertexColor* VertexColor = NewObject<UMaterialExpressionVertexColor>(Material);
+		Material->MaterialDomain = MD_Surface;
+		Material->BlendMode = Mode;
+		Material->SetShadingModel(MSM_Unlit);
+		Material->TwoSided = true;
+		VertexColor->Material = Material;
+		Material->GetExpressionCollection().AddExpression(VertexColor);
+		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
+		{
+			EditorData->EmissiveColor.Connect(0, VertexColor);
+			if (Mode == BLEND_Translucent)
+			{
+				EditorData->Opacity.Connect(4, VertexColor);
+			}
+		}
+		Material->UpdateCachedExpressionData();
+		Material->ForceRecompileForRendering();
+		return Material;
+	}
+
+	FLinearColor FxColor(int32 Kind, uint8 R, uint8 G, uint8 B, uint8 A)
+	{
+		if ((int32)R + (int32)G + (int32)B > 0 && A > 0)
+		{
+			return FLinearColor(R / 255.f, G / 255.f, B / 255.f, A / 255.f);
+		}
+		switch (Kind)
+		{
+		case FxRail: return FLinearColor(1.f, 0.15f, 0.1f, 1.f);
+		case FxLightning: return FLinearColor(0.65f, 0.85f, 1.f, 1.f);
+		case FxPlasma: return FLinearColor(0.35f, 0.55f, 1.f, 1.f);
+		case FxSmoke: return FLinearColor(0.75f, 0.75f, 0.75f, 0.4f);
+		case FxBlood: return FLinearColor(0.55f, 0.04f, 0.04f, 0.8f);
+		case FxShell: return FLinearColor(0.72f, 0.62f, 0.42f, 1.f);
+		default: return FLinearColor::White;
+		}
+	}
+
+	float FxRadius(int32 Kind, float PacketRadius)
+	{
+		if (PacketRadius > 0.f)
+		{
+			return PacketRadius;
+		}
+		switch (Kind)
+		{
+		case FxRail: return 4.f;
+		case FxLightning: return 8.f;
+		case FxShell: return 2.f;
+		case FxBlood: return 6.f;
+		case FxPlasma: return 16.f;
+		default: return 8.f;
+		}
+	}
+
+	bool FxIsBeam(int32 Kind)
+	{
+		return Kind == FxRail || Kind == FxLightning;
+	}
+
+	bool FxUsesNiagara(int32 Kind)
+	{
+		return Kind == FxPlasma || Kind == FxSmoke || Kind == FxBlood || Kind == FxShell || Kind == FxSprite;
+	}
+
+	void AddTube(TArray<FVector>& Verts, TArray<int32>& Indices, TArray<FLinearColor>& Colors, const FVector& A, const FVector& B, float Radius, const FLinearColor& Color)
+	{
+		FVector Dir = B - A;
+		if (Dir.SizeSquared() < 1.f)
+		{
+			Dir = FVector::ForwardVector;
+		}
+		else
+		{
+			Dir.Normalize();
+		}
+		FVector Side = FVector::CrossProduct(Dir, FVector::UpVector);
+		if (Side.SizeSquared() < 0.01f)
+		{
+			Side = FVector::CrossProduct(Dir, FVector::ForwardVector);
+		}
+		Side.Normalize();
+		const FVector Up = FVector::CrossProduct(Side, Dir).GetSafeNormal();
+		const FVector Off[4] = { Side + Up, -Side + Up, -Side - Up, Side - Up };
+		const int32 Base = Verts.Num();
+		for (int32 End = 0; End < 2; End++)
+		{
+			const FVector At = End == 0 ? A : B;
+			for (int32 Corner = 0; Corner < 4; Corner++)
+			{
+				Verts.Add(At + Off[Corner] * Radius);
+				Colors.Add(Color);
+			}
+		}
+		for (int32 Corner = 0; Corner < 4; Corner++)
+		{
+			const int32 Next = (Corner + 1) % 4;
+			Indices.Add(Base + Corner);
+			Indices.Add(Base + 4 + Corner);
+			Indices.Add(Base + Next);
+			Indices.Add(Base + Next);
+			Indices.Add(Base + 4 + Corner);
+			Indices.Add(Base + 4 + Next);
+		}
+	}
 }
 
 ASpikeReceiver::ASpikeReceiver()
@@ -222,6 +347,12 @@ void ASpikeReceiver::BeginPlay()
 {
 	Super::BeginPlay();
 
+	/* The engine opens its own console on tilde. That key is the Quake console. */
+	if (UInputSettings* Settings = GetMutableDefault<UInputSettings>())
+	{
+		Settings->ConsoleKeys.Reset();
+	}
+
 	if (Camera)
 	{
 		Camera->SetUsingAbsoluteLocation(true);
@@ -243,6 +374,17 @@ void ASpikeReceiver::BeginPlay()
 	DoorMaterial = MakeUnlitColor(this, TEXT("SpikeDoor"), FLinearColor(0.88f, 0.25f, 0.25f));
 	PlayerMaterial = MakeUnlitColor(this, TEXT("SpikePlayer"), FLinearColor(0.19f, 0.75f, 0.38f));
 	ViewWeaponMaterial = MakeViewWeaponMaterial(this, TEXT("SpikeViewWeapon"), FLinearColor(0.72f, 0.62f, 0.42f));
+	FxAddMaterial = MakeFxMaterial(this, TEXT("SpikeFxAdd"), BLEND_Additive);
+	FxBlendMaterial = MakeFxMaterial(this, TEXT("SpikeFxBlend"), BLEND_Translucent);
+	SpriteNiagara = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Niagara/DefaultAssets/Templates/Systems/MinimalLightweight.MinimalLightweight"));
+	if (SpriteNiagara)
+	{
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: niagara puff system loaded"));
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("ioq3 spike: niagara puff system missing, mesh stand-ins only"));
+	}
 	bUnlitPicture = WorldMaterial && DoorMaterial && PlayerMaterial
 		&& WorldMaterial->GetMaterial() && WorldMaterial->GetMaterial()->GetShadingModels().HasShadingModel(MSM_DefaultLit);
 	if (bUnlitPicture)
@@ -317,7 +459,8 @@ void ASpikeReceiver::BeginPlay()
 	AddWatch(EKeys::Down, 133, 0);
 	AddWatch(EKeys::Left, 134, 0);
 	AddWatch(EKeys::Right, 135, 0);
-	AddWatch(EKeys::Tilde, 371, '`');
+	/* 371 is K_CONSOLE. No character: the toggle would otherwise type a backtick. */
+	AddWatch(EKeys::Tilde, 371, 0);
 	AddWatch(EKeys::LeftMouseButton, 178, 0);
 	AddWatch(EKeys::RightMouseButton, 179, 0);
 	AddWatch(EKeys::MiddleMouseButton, 180, 0);
@@ -471,6 +614,22 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 	const uint32 Type = ReadU32(P, End, Ok);
 	if (!Ok)
 	{
+		return;
+	}
+	if (Type == MsgMap)
+	{
+		const uint16 NameLen = ReadU16(P, End, Ok);
+		if (!Ok || NameLen < 1 || NameLen > NameMax || P + NameLen > End)
+		{
+			return;
+		}
+		FString Name;
+		Name.Reserve(NameLen);
+		for (uint16 i = 0; i < NameLen; i++)
+		{
+			Name.AppendChar((TCHAR)P[i]);
+		}
+		ShowPorterMap(Name);
 		return;
 	}
 	if (Type == MsgHello)
@@ -743,6 +902,47 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 		Lit.Color = FLinearColor(R, G, B);
 		NextLights.Add(Lit);
 	}
+	TArray<FSpikeFx> NextFx;
+	if (Ok && P + 2 <= End)
+	{
+		const uint16 NumFx = ReadU16(P, End, Ok);
+		if (Ok && NumFx <= 160 && P + (int64)NumFx * 40 <= End)
+		{
+			NextFx.Reserve(NumFx);
+			for (uint16 i = 0; i < NumFx; i++)
+			{
+				const uint16 Kind = ReadU16(P, End, Ok);
+				ReadU16(P, End, Ok);
+				const uint8 R = Ok && P < End ? *P++ : 0;
+				const uint8 G = Ok && P < End ? *P++ : 0;
+				const uint8 B = Ok && P < End ? *P++ : 0;
+				const uint8 A = Ok && P < End ? *P++ : 0;
+				const float Radius = ReadF32(P, End, Ok);
+				ReadF32(P, End, Ok);
+				const float OxFx = ReadF32(P, End, Ok);
+				const float OyFx = ReadF32(P, End, Ok);
+				const float OzFx = ReadF32(P, End, Ok);
+				const float Ex = ReadF32(P, End, Ok);
+				const float Ey = ReadF32(P, End, Ok);
+				const float Ez = ReadF32(P, End, Ok);
+				if (!Ok || Kind < FxRail || Kind > FxSprite)
+				{
+					continue;
+				}
+				FSpikeFx One;
+				One.Kind = (int32)Kind;
+				One.Origin = ConvertPoint(OxFx, OyFx, OzFx, Scale);
+				One.End = ConvertPoint(Ex, Ey, Ez, Scale);
+				One.Radius = FxRadius((int32)Kind, Radius) * Scale;
+				One.Color = FxColor((int32)Kind, R, G, B, A);
+				NextFx.Add(One);
+			}
+		}
+	}
+	if (!Ok)
+	{
+		return;
+	}
 	CamOrigin = ConvertPoint(Ox, Oy, Oz, Scale);
 	CamForward = ConvertDir(Axis[0], Axis[1], Axis[2]).GetSafeNormal();
 	CamUp = ConvertDir(Axis[6], Axis[7], Axis[8]).GetSafeNormal();
@@ -752,7 +952,224 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 	}
 	Ents = MoveTemp(Next);
 	Lights = MoveTemp(NextLights);
+	Fx = MoveTemp(NextFx);
 	ApplyFrame();
+}
+
+void ASpikeReceiver::ApplyFx()
+{
+	while (FxSlots.Num() < Fx.Num())
+	{
+		FFxSlot Slot;
+		Slot.Mesh = NewObject<UProceduralMeshComponent>(this);
+		Slot.Mesh->SetupAttachment(GetRootComponent());
+		Slot.Mesh->SetUsingAbsoluteLocation(true);
+		Slot.Mesh->SetUsingAbsoluteRotation(true);
+		Slot.Mesh->SetUsingAbsoluteScale(true);
+		Slot.Mesh->RegisterComponent();
+		Slot.Mesh->SetCastShadow(false);
+		Slot.Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		if (SpriteNiagara)
+		{
+			Slot.Niagara = NewObject<UNiagaraComponent>(this);
+			Slot.Niagara->SetupAttachment(GetRootComponent());
+			Slot.Niagara->SetUsingAbsoluteLocation(true);
+			Slot.Niagara->SetUsingAbsoluteScale(true);
+			Slot.Niagara->SetAsset(SpriteNiagara);
+			Slot.Niagara->SetAutoActivate(false);
+			Slot.Niagara->RegisterComponent();
+		}
+		FxSlots.Add(Slot);
+	}
+	if (!bLoggedNiagara && SpriteNiagara && Fx.Num() > 0)
+	{
+		bLoggedNiagara = true;
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: niagara stand-in on %d effects"), Fx.Num());
+	}
+	for (int32 i = 0; i < FxSlots.Num(); i++)
+	{
+		FFxSlot& Slot = FxSlots[i];
+		if (!Slot.Mesh)
+		{
+			continue;
+		}
+		if (!Fx.IsValidIndex(i))
+		{
+			Slot.Mesh->SetVisibility(false);
+			if (Slot.Niagara)
+			{
+				Slot.Niagara->Deactivate();
+				Slot.Niagara->SetVisibility(false);
+			}
+			Slot.bOn = false;
+			continue;
+		}
+		const FSpikeFx& One = Fx[i];
+		TArray<FVector> Verts;
+		TArray<int32> Indices;
+		TArray<FVector> Normals;
+		TArray<FVector2D> UVs;
+		TArray<FLinearColor> Colors;
+		TArray<FProcMeshTangent> Tangents;
+		const bool bBeam = FxIsBeam(One.Kind) && FVector::DistSquared(One.Origin, One.End) > 16.f;
+		if (bBeam)
+		{
+			if (One.Kind == FxLightning)
+			{
+				const FVector Dir = (One.End - One.Origin).GetSafeNormal();
+				FVector Side = FVector::CrossProduct(Dir, FVector::UpVector).GetSafeNormal();
+				if (Side.IsNearlyZero())
+				{
+					Side = FVector::RightVector;
+				}
+				const float Wobble = FMath::Sin((float)GetWorld()->GetTimeSeconds() * 37.f) * 16.f;
+				const FVector Mid = (One.Origin + One.End) * 0.5f + Side * Wobble;
+				AddTube(Verts, Indices, Colors, One.Origin, Mid, One.Radius, One.Color);
+				AddTube(Verts, Indices, Colors, Mid, One.End, One.Radius * 0.65f, One.Color);
+			}
+			else
+			{
+				AddTube(Verts, Indices, Colors, One.Origin, One.End, One.Radius, One.Color);
+			}
+			Slot.Mesh->SetWorldTransform(FTransform::Identity);
+		}
+		else
+		{
+			const float R = FMath::Max(One.Radius, 1.f);
+			Verts.Add(FVector(0.f, -R, -R));
+			Verts.Add(FVector(0.f, R, -R));
+			Verts.Add(FVector(0.f, R, R));
+			Verts.Add(FVector(0.f, -R, R));
+			Indices.Append({ 0, 1, 2, 0, 2, 3 });
+			Colors.Init(One.Color, 4);
+			Slot.Mesh->SetWorldLocation(One.Origin);
+			Slot.Mesh->SetWorldRotation(FRotationMatrix::MakeFromX(CamForward).Rotator());
+			Slot.Mesh->SetWorldScale3D(FVector::OneVector);
+		}
+		Normals.Init(FVector::UpVector, Verts.Num());
+		UVs.Init(FVector2D(0.f, 0.f), Verts.Num());
+		const bool bBlend = One.Kind == FxSmoke || One.Kind == FxBlood || One.Kind == FxShell;
+		Slot.Mesh->CreateMeshSection_LinearColor(0, Verts, Indices, Normals, UVs, Colors, Tangents, false);
+		Slot.Mesh->SetMaterial(0, bBlend ? FxBlendMaterial : FxAddMaterial);
+		Slot.Mesh->SetVisibility(true);
+		if (Slot.Niagara && FxUsesNiagara(One.Kind))
+		{
+			Slot.Niagara->SetVisibility(true);
+			Slot.Niagara->SetWorldLocation(bBeam ? (One.Origin + One.End) * 0.5f : One.Origin);
+			const float Spark = FMath::Clamp(One.Radius / 80.f, 0.04f, 0.8f);
+			Slot.Niagara->SetWorldScale3D(FVector(Spark));
+			if (!Slot.bOn)
+			{
+				Slot.Niagara->Activate(true);
+			}
+			Slot.bOn = true;
+		}
+		else if (Slot.Niagara)
+		{
+			Slot.Niagara->Deactivate();
+			Slot.Niagara->SetVisibility(false);
+			Slot.bOn = false;
+		}
+	}
+	if (!bLoggedFx && Fx.Num() > 0)
+	{
+		bLoggedFx = true;
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: fx %d kind %d r %.1f"), Fx.Num(), Fx[0].Kind, Fx[0].Radius);
+	}
+}
+
+void ASpikeReceiver::ShowPorterMap(const FString& BspName)
+{
+	const FString Stem = FPaths::GetBaseFilename(BspName);
+	if (Stem.IsEmpty() || Stem == PorterMap)
+	{
+		return;
+	}
+	if (PorterStream)
+	{
+		PorterStream->SetIsRequestingUnloadAndRemoval(true);
+		PorterStream = nullptr;
+		bPorterReady = false;
+	}
+	const FString Asset = FString::Printf(TEXT("/Game/Porter/%s_picture"), *Stem);
+	if (!FPackageName::DoesPackageExist(Asset))
+	{
+		PorterMap.Reset();
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: no porter level %s"), *Asset);
+		return;
+	}
+	bool bOk = false;
+	PorterStream = ULevelStreamingDynamic::LoadLevelInstance(GetWorld(), Asset, FVector::ZeroVector, FRotator::ZeroRotator, bOk);
+	if (!bOk || !PorterStream)
+	{
+		PorterStream = nullptr;
+		PorterMap.Reset();
+		UE_LOG(LogTemp, Warning, TEXT("ioq3 spike: porter level failed %s"), *Asset);
+		return;
+	}
+	PorterMap = Stem;
+	bPorterReady = false;
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: loading porter level %s"), *Asset);
+}
+
+void ASpikeReceiver::UpdatePorterLevel()
+{
+	if (!PorterStream || bPorterReady)
+	{
+		return;
+	}
+	ULevel* Level = PorterStream->GetLoadedLevel();
+	if (!Level)
+	{
+		return;
+	}
+	bool bHasSky = false;
+	int32 Hidden = 0;
+	for (AActor* Actor : Level->Actors)
+	{
+		if (!Actor)
+		{
+			continue;
+		}
+		const FString Label = Actor->GetActorNameOrLabel();
+		if (Label.Contains(TEXT("sky_light")))
+		{
+			bHasSky = true;
+		}
+		if (Actor->ActorHasTag(TEXT("ioq3.inline")) || (Label.StartsWith(TEXT("model")) && !Label.StartsWith(TEXT("model0"))))
+		{
+			Actor->SetActorHiddenInGame(true);
+			Hidden++;
+		}
+	}
+	/* An older import has no sky light. Leave the live mesh in place. */
+	if (!bHasSky)
+	{
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: porter level %s has no sky light"), *PorterMap);
+		PorterStream->SetIsRequestingUnloadAndRemoval(true);
+		PorterStream = nullptr;
+		PorterMap.Reset();
+		bPorterReady = false;
+		return;
+	}
+	/* Real-time capture needs a sky-atmosphere material and asserts on this
+	   dome. A warm baked color is the fill, and it does not print the warning. */
+	for (AActor* Actor : Level->Actors)
+	{
+		USkyLightComponent* SkyLight = Actor ? Actor->FindComponentByClass<USkyLightComponent>() : nullptr;
+		if (!SkyLight)
+		{
+			continue;
+		}
+		SkyLight->bRealTimeCapture = false;
+		SkyLight->bLowerHemisphereIsBlack = true;
+		SkyLight->SetIntensity(2.f);
+		SkyLight->SetLightColor(FLinearColor(1.f, 0.7f, 0.4f));
+		SkyLight->MarkRenderStateDirty();
+		break;
+	}
+	bPorterReady = true;
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: porter level %s visible, hid %d movers"), *PorterMap, Hidden);
 }
 
 void ASpikeReceiver::DrawQuads(AHUD* Hud, float CanvasW, float CanvasH) const
@@ -840,6 +1257,8 @@ void ASpikeReceiver::ApplyFrame()
 		if (Mesh.Name == TEXT("*0"))
 		{
 			Mesh.Component->SetWorldTransform(FTransform::Identity);
+			/* The porter level is the textured world. This mesh is the fallback. */
+			Mesh.Component->SetVisibility(!bPorterReady);
 			continue;
 		}
 		const FSpikeEnt* WorldEnt = nullptr;
@@ -890,6 +1309,7 @@ void ASpikeReceiver::ApplyFrame()
 		}
 	}
 	ApplyLights();
+	ApplyFx();
 	const FRotator ViewRotation = FRotationMatrix::MakeFromXZ(CamForward, CamUp).Rotator();
 	if (Camera)
 	{
@@ -1208,10 +1628,52 @@ void ASpikeReceiver::Poll()
 	}
 }
 
+static void WriteViewportStill()
+{
+	/* The picture writes its own view. This is not a desktop grab.
+	   A request file holds the png path. The engine saves that file name. */
+	static int32 WarmFrames = 0;
+	if (FScreenshotRequest::IsScreenshotRequested())
+	{
+		return;
+	}
+	const FString Request = FPaths::Combine(FPlatformMisc::GetEnvironmentVariable(TEXT("TEMP")), TEXT("ioq3-spike\\still.request"));
+	if (!FPaths::FileExists(Request))
+	{
+		WarmFrames = 0;
+		return;
+	}
+	WarmFrames++;
+	if (WarmFrames < 15)
+	{
+		return;
+	}
+	FString Path;
+	if (!FFileHelper::LoadFileToString(Path, *Request))
+	{
+		return;
+	}
+	Path.TrimStartAndEndInline();
+	if (Path.IsEmpty())
+	{
+		return;
+	}
+	WarmFrames = 0;
+	const FString Name = FPaths::GetCleanFilename(Path);
+	FScreenshotRequest::RequestScreenshot(Name, false, false);
+	IFileManager::Get().Delete(*Request);
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: still %s"), *Name);
+}
+
 void ASpikeReceiver::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	Poll();
+	UpdatePorterLevel();
+	if (bPorterReady)
+	{
+		WriteViewportStill();
+	}
 	CaptureInput();
 	SendInput();
 }

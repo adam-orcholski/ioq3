@@ -9,7 +9,10 @@
 
 class AHUD;
 class UCameraComponent;
+class ULevelStreamingDynamic;
 class UMaterialInterface;
+class UNiagaraComponent;
+class UNiagaraSystem;
 class UProceduralMeshComponent;
 
 /**
@@ -82,6 +85,22 @@ private:
 		int32 Handle = 0;
 	};
 
+	struct FSpikeFx
+	{
+		int32 Kind = 0;
+		FVector Origin = FVector::ZeroVector;
+		FVector End = FVector::ZeroVector;
+		float Radius = 0.f;
+		FLinearColor Color = FLinearColor::White;
+	};
+
+	struct FFxSlot
+	{
+		UProceduralMeshComponent* Mesh = nullptr;
+		UNiagaraComponent* Niagara = nullptr;
+		bool bOn = false;
+	};
+
 	bool Listen();
 	void Poll();
 	void Consume(const uint8* Data, int32 Len);
@@ -89,6 +108,9 @@ private:
 	void EnsureViewComponent(FSpikeMesh& Mesh);
 	void ApplyFrame();
 	void ApplyLights();
+	void ApplyFx();
+	void ShowPorterMap(const FString& BspName);
+	void UpdatePorterLevel();
 	void AddFillLight(const FRotator& Rotation);
 	void CaptureInput();
 	void SendInput();
@@ -121,9 +143,20 @@ private:
 	UPROPERTY()
 	TObjectPtr<UMaterialInterface> ViewWeaponMaterial;
 
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> FxAddMaterial;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInterface> FxBlendMaterial;
+
+	UPROPERTY()
+	TObjectPtr<UNiagaraSystem> SpriteNiagara;
+
 	TArray<FSpikeMesh> Meshes;
 	TArray<FSpikeEnt> Ents;
 	TArray<FSpikeLight> Lights;
+	TArray<FSpikeFx> Fx;
+	TArray<FFxSlot> FxSlots;
 
 	UPROPERTY()
 	TArray<TObjectPtr<UPointLightComponent>> LightPool;
@@ -154,6 +187,11 @@ private:
 	bool bLoggedViewWeapon = false;
 	bool bLoggedLight = false;
 	bool bLoggedCinematic = false;
+	bool bLoggedFx = false;
+	bool bLoggedNiagara = false;
+	bool bPorterReady = false;
+	FString PorterMap;
+	ULevelStreamingDynamic* PorterStream = nullptr;
 
 	UPROPERTY()
 	TArray<TObjectPtr<UTexture2D>> Images;

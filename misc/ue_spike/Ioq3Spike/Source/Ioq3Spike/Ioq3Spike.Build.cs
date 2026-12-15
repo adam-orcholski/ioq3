@@ -14,7 +14,9 @@ public class Ioq3Spike : ModuleRules
 			"ProceduralMeshComponent",
 			"Sockets",
 			"Networking",
-			"InputCore"
+			"InputCore",
+			"Niagara",
+			"ImageWrapper"
 		});
 	}
 }

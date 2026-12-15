@@ -46,6 +46,7 @@ static ueStoredModel_t ue_models[UE_MAX_MODELS];
 static int ue_numModels;
 static char *ue_ents;
 static char *ue_entParse;
+static char ue_mapName[MAX_QPATH];
 
 static SDL_Window *ue_window;
 static SDL_Renderer *ue_draw;
@@ -63,6 +64,7 @@ static cvar_t *ue_editorCvar;
 static cvar_t *ue_projectCvar;
 static int ue_pictureLaunched;
 static int ue_connectMisses;
+static HANDLE ue_pictureProcess;
 #endif
 
 static refEntity_t ue_scene[MAX_REFENTITIES];
@@ -215,11 +217,22 @@ static void UE_SendMesh( ueStoredModel_t *m ) {
 	}
 }
 
+static void UE_SendMap( void ) {
+	int len = 0;
+	unsigned char *pkt;
+	if ( !ue_mapName[0] || ue_sock == INVALID_SOCKET ) {
+		return;
+	}
+	pkt = UE_PackMap( ue_mapName, &len );
+	UE_SendPacket( pkt, len );
+}
+
 static void UE_ResendMeshes( void ) {
 	int i;
 	int len = 0;
 	unsigned char *hello = UE_PackHello( &len );
 	UE_SendPacket( hello, len );
+	UE_SendMap();
 	for ( i = 0; i < ue_numModels; i++ ) {
 		ue_models[i].sent = qfalse;
 		UE_SendMesh( &ue_models[i] );
@@ -418,7 +431,7 @@ static void UE_LaunchPicture( void ) {
 		return;
 	}
 	CloseHandle( pi.hThread );
-	CloseHandle( pi.hProcess );
+	ue_pictureProcess = pi.hProcess;
 	WideCharToMultiByte( CP_ACP, 0, project, -1, narrow, sizeof( narrow ), NULL, NULL );
 	ri.Printf( PRINT_ALL, "unreal picture launched: %s\n", narrow );
 }
@@ -482,6 +495,12 @@ static void UE_TryConnect( void ) {
 	}
 	nb = 0;
 	ioctlsocket( s, FIONBIO, &nb );
+	/* A full send buffer must not stall the game. Menu quit used to sit
+	   forever inside send() while the picture stopped reading. */
+	{
+		DWORD sndMs = 500;
+		setsockopt( s, SOL_SOCKET, SO_SNDTIMEO, (char *)&sndMs, sizeof( sndMs ) );
+	}
 	ue_sock = s;
 	ri.Printf( PRINT_ALL, "unreal spike connected to 127.0.0.1:%d\n", UE_SPIKE_PORT );
 	UE_ResendMeshes();
@@ -490,6 +509,7 @@ static void UE_TryConnect( void ) {
 static void UE_TryConnect( void ) {}
 static void UE_CloseSock( void ) {}
 static void UE_SendMesh( ueStoredModel_t *m ) { (void)m; }
+static void UE_SendMap( void ) {}
 #endif
 
 static void UE_StoreMesh( ueStoredModel_t *m, ueMesh_t *mesh ) {
@@ -533,8 +553,25 @@ static void UE_InitWindow( glconfig_t *config ) {
 	Q_strncpyz( config->version_string, "phase1", sizeof( config->version_string ) );
 }
 
+static void UE_StopPicture( void ) {
+#ifdef _WIN32
+	if ( !ue_pictureProcess ) {
+		return;
+	}
+	/* The picture is a separate process. Closing this game used to leave
+	   that window up, still holding the mouse, which reads as a freeze. */
+	TerminateProcess( ue_pictureProcess, 0 );
+	WaitForSingleObject( ue_pictureProcess, 2000 );
+	CloseHandle( ue_pictureProcess );
+	ue_pictureProcess = NULL;
+#endif
+}
+
 static void UE_Shutdown( qboolean destroyWindow ) {
 	UE_CloseSock();
+	if ( destroyWindow ) {
+		UE_StopPicture();
+	}
 	UE_FreeModels();
 	UE_FreeShaders();
 	if ( destroyWindow ) {
@@ -1218,6 +1255,7 @@ static void UE_LoadWorld( const char *name ) {
 	ueStoredModel_t *worldModel;
 	ueStoredModel_t *doorModel;
 
+	Q_strncpyz( ue_mapName, name ? name : "", sizeof( ue_mapName ) );
 	len = ri.FS_ReadFile( name, &buf );
 	if ( !buf || len <= 0 ) {
 		ri.Error( ERR_DROP, "unreal spike: could not read %s", name );
@@ -1250,6 +1288,51 @@ static void UE_LoadWorld( const char *name ) {
 		ri.Printf( PRINT_ALL, "unreal spike: %s world %d verts, no inline door\n",
 			name, worldModel->mesh.numVerts );
 	}
+	UE_SendMap();
+}
+
+static const char *UE_ShaderName( qhandle_t h ) {
+	if ( h <= 0 || h > ue_numShaders ) {
+		return "";
+	}
+	return ue_shaders[h - 1].name;
+}
+
+static int UE_Has( const char *s, const char *part ) {
+	return s && part && Q_stristr( s, part ) != NULL;
+}
+
+static int UE_SpriteKind( const char *shader ) {
+	if ( UE_Has( shader, "plasma" ) ) {
+		return UE_FX_PLASMA;
+	}
+	if ( UE_Has( shader, "blood" ) ) {
+		return UE_FX_BLOOD;
+	}
+	if ( UE_Has( shader, "smoke" ) ) {
+		return UE_FX_SMOKE;
+	}
+	return UE_FX_SPRITE;
+}
+
+static void UE_PushFx( ueFrame_t *frame, int kind, const refEntity_t *ent ) {
+	ueFx_t *fx;
+	if ( !frame || !ent || kind <= 0 || frame->numFx >= UE_SPIKE_MAX_FX ) {
+		return;
+	}
+	fx = &frame->fx[frame->numFx++];
+	fx->kind = kind;
+	fx->rgba[0] = ent->shaderRGBA[0];
+	fx->rgba[1] = ent->shaderRGBA[1];
+	fx->rgba[2] = ent->shaderRGBA[2];
+	fx->rgba[3] = ent->shaderRGBA[3];
+	fx->radius = ent->radius;
+	fx->rotation = ent->rotation;
+	VectorCopy( ent->origin, fx->origin );
+	VectorCopy( ent->oldorigin, fx->end );
+	if ( kind == UE_FX_LIGHTNING && ent->frame > 0 ) {
+		fx->radius = (float)ent->frame * 0.5f;
+	}
 }
 
 static void UE_RenderScene( const refdef_t *fd ) {
@@ -1276,6 +1359,32 @@ static void UE_RenderScene( const refdef_t *fd ) {
 	frame.fov_y = fd->fov_y;
 	frame.time = fd->time;
 	frame.rdflags = fd->rdflags;
+	/* Beams and shells first, so a long rail's rings cannot crowd them out. */
+	for ( i = 0; i < ue_numScene; i++ ) {
+		const refEntity_t *ent = &ue_scene[i];
+		ueStoredModel_t *model;
+		int kind = 0;
+		if ( ent->reType == RT_RAIL_CORE ) {
+			kind = UE_FX_RAIL;
+		} else if ( ent->reType == RT_LIGHTNING || ent->reType == RT_BEAM ) {
+			kind = UE_FX_LIGHTNING;
+		} else if ( ent->reType == RT_MODEL ) {
+			model = UE_ByHandle( ent->hModel );
+			if ( model && UE_Has( model->name, "shells/" ) ) {
+				kind = UE_FX_SHELL;
+			}
+		}
+		if ( kind ) {
+			UE_PushFx( &frame, kind, ent );
+		}
+	}
+	for ( i = 0; i < ue_numScene; i++ ) {
+		const refEntity_t *ent = &ue_scene[i];
+		if ( ent->reType != RT_SPRITE && ent->reType != RT_RAIL_RINGS ) {
+			continue;
+		}
+		UE_PushFx( &frame, UE_SpriteKind( UE_ShaderName( ent->customShader ) ), ent );
+	}
 	for ( i = 0; i < ue_numScene && frame.numEnts < UE_SPIKE_MAX_ENTS; i++ ) {
 		const refEntity_t *ent = &ue_scene[i];
 		ueStoredModel_t *model;
@@ -1293,6 +1402,10 @@ static void UE_RenderScene( const refdef_t *fd ) {
 			continue;
 		}
 		if ( !Q_stricmp( model->name, "*0" ) ) {
+			continue;
+		}
+		/* Brass is a Niagara stand-in, not a second copy of the shell mesh. */
+		if ( UE_Has( model->name, "shells/" ) ) {
 			continue;
 		}
 		dst = &frame.ents[frame.numEnts++];
@@ -1321,6 +1434,13 @@ static void UE_RenderScene( const refdef_t *fd ) {
 #ifdef _WIN32
 	pkt = UE_PackFrame( &frame, &len );
 	UE_SendPacket( pkt, len );
+	if ( frame.numFx > 0 ) {
+		static int loggedFx;
+		if ( !loggedFx ) {
+			loggedFx = 1;
+			ri.Printf( PRINT_ALL, "unreal spike: fx %d kind %d\n", frame.numFx, frame.fx[0].kind );
+		}
+	}
 #else
 	(void)len;
 	(void)pkt;

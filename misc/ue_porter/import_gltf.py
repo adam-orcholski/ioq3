@@ -341,6 +341,149 @@ def spawn_fog_volumes(gltf, dest, actors):
     return lines
 
 
+def read_map_lights(gltf):
+    side = os.path.splitext(gltf)[0] + ".txt"
+    if not os.path.isfile(side):
+        fail("manifest is missing")
+    lights = []
+    with open(side, "r", encoding="utf-8", errors="replace") as handle:
+        for raw_line in handle:
+            line = raw_line.strip()
+            if not line.startswith("light origin "):
+                continue
+            parts = line.split()
+            if len(parts) < 9 or parts[5] != "light" or parts[7] != "color":
+                fail("bad light row " + line)
+            value = 300.0 if parts[6] == "-" else float(parts[6])
+            if parts[8] == "-":
+                color = (1.0, 1.0, 1.0)
+            elif len(parts) == 11:
+                color = (float(parts[8]), float(parts[9]), float(parts[10]))
+            else:
+                fail("bad light row " + line)
+            lights.append({
+                "origin": (float(parts[2]), float(parts[3]), float(parts[4])),
+                "value": value,
+                "color": color,
+            })
+    return lights
+
+
+def spawn_map_lights(gltf, actors):
+    # Quake light values are the radius in world units. The picture's dynamic
+    # lights already use radius * 0.15, clamped. Map lights use the same shape
+    # so a lamp reads as a lamp on the 0.45 emissive walls.
+    lines = []
+    for index, light in enumerate(read_map_lights(gltf)):
+        ox, oy, oz = light["origin"]
+        value = light["value"]
+        if value < 1.0:
+            value = 1.0
+        radius = max(value, 80.0) * QUAKE_TO_CM
+        intensity = value * 4.0
+        if intensity < 40.0:
+            intensity = 40.0
+        if intensity > 2500.0:
+            intensity = 2500.0
+        # A light value around 40 sits on the column cap and clips it white.
+        # Caps are the high ones. The lower band is a wall lamp and stays put.
+        if 100.0 <= intensity <= 240.0:
+            intensity *= 0.35
+            if oz > 250.0:
+                intensity *= 0.14
+        loc = unreal.Vector(ox * QUAKE_TO_CM, -oy * QUAKE_TO_CM, oz * QUAKE_TO_CM)
+        actor = actors.spawn_actor_from_class(unreal.PointLight, loc)
+        if actor is None:
+            fail("could not spawn light " + str(index))
+        actor.set_actor_label("light{0}".format(index))
+        comp = actor.get_component_by_class(unreal.PointLightComponent)
+        if comp is None:
+            fail("light " + str(index) + " has no point light")
+        comp.set_mobility(unreal.ComponentMobility.STATIC)
+        comp.set_editor_property("intensity", intensity)
+        comp.set_editor_property("attenuation_radius", radius)
+        comp.set_editor_property("cast_shadows", False)
+        comp.set_editor_property("use_inverse_squared_falloff", False)
+        comp.set_editor_property("light_falloff_exponent", 2.0)
+        red, green, blue = light["color"]
+        # Color(r, g, b) writes the first argument into blue. Set the fields by name.
+        color = unreal.Color()
+        color.set_editor_property("r", int(round(red * 255)))
+        color.set_editor_property("g", int(round(green * 255)))
+        color.set_editor_property("b", int(round(blue * 255)))
+        color.set_editor_property("a", 255)
+        comp.set_editor_property("light_color", color)
+        got = actor.get_actor_location()
+        if abs(got.x - loc.x) > 0.05 or abs(got.y - loc.y) > 0.05 or abs(got.z - loc.z) > 0.05:
+            fail("light {0} center is {1}".format(index, got))
+        lines.append("light {0} value {1:.0f} intensity {2:.0f} radius {3:.1f} at {4:.1f} {5:.1f} {6:.1f}".format(
+            index, light["value"], intensity, radius, loc.x, loc.y, loc.z))
+    return lines
+
+
+def spawn_fill_light(actors):
+    # Point lights use the Quake light value as their radius, so a lamp on the
+    # ceiling lights the cap and misses the column shaft. One warm directional
+    # is the hall fill the lightmap used to carry. It casts no shadows.
+    actor = actors.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0.0, 0.0, 400.0))
+    if actor is None:
+        fail("could not spawn the fill light")
+    actor.set_actor_label("ioq3_fill")
+    comp = actor.get_component_by_class(unreal.DirectionalLightComponent)
+    if comp is None:
+        fail("fill light has no component")
+    comp.set_mobility(unreal.ComponentMobility.MOVABLE)
+    comp.set_editor_property("intensity", 8.5)
+    comp.set_editor_property("cast_shadows", False)
+    comp.set_editor_property("atmosphere_sun_light", False)
+    color = unreal.Color()
+    color.set_editor_property("r", 255)
+    color.set_editor_property("g", 176)
+    color.set_editor_property("b", 102)
+    color.set_editor_property("a", 255)
+    comp.set_editor_property("light_color", color)
+    # Horizontal, toward quake +Y (picture -Y). A downward tilt was lighting
+    # the floor and still missing the column shafts.
+    actor.set_actor_rotation(unreal.MathLibrary.make_rot_from_x(unreal.Vector(0.0, -1.0, 0.0)), False)
+    got = float(comp.get_editor_property("intensity"))
+    if abs(got - 8.5) > 0.001:
+        fail("fill light intensity is " + str(got))
+    down = actors.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0.0, 0.0, 500.0))
+    if down is None:
+        fail("could not spawn the floor fill")
+    down.set_actor_label("ioq3_fill_down")
+    floor = down.get_component_by_class(unreal.DirectionalLightComponent)
+    if floor is None:
+        fail("floor fill has no component")
+    floor.set_mobility(unreal.ComponentMobility.MOVABLE)
+    floor.set_editor_property("intensity", 1.25)
+    floor.set_editor_property("cast_shadows", False)
+    floor.set_editor_property("atmosphere_sun_light", False)
+    floor.set_editor_property("light_color", color)
+    down.set_actor_rotation(unreal.MathLibrary.make_rot_from_x(unreal.Vector(0.0, -0.25, -1.0)), False)
+    return "fill light intensity 8.5 plus floor fill 1.25"
+
+
+def spawn_sky_light(actors):
+    # A low real-time sky light is the fill Lumen bounces. Auto exposure is off,
+    # so this stays dim next to the 0.45 wall emissive.
+    actor = actors.spawn_actor_from_class(unreal.SkyLight, unreal.Vector(0.0, 0.0, 200.0))
+    if actor is None:
+        fail("could not spawn the sky light")
+    actor.set_actor_label("sky_light")
+    comp = actor.get_component_by_class(unreal.SkyLightComponent)
+    if comp is None:
+        fail("sky light has no component")
+    comp.set_mobility(unreal.ComponentMobility.MOVABLE)
+    comp.set_editor_property("intensity", 0.35)
+    comp.set_editor_property("real_time_capture", True)
+    comp.set_editor_property("cast_shadows", False)
+    got = float(comp.get_editor_property("intensity"))
+    if abs(got - 0.35) > 0.001:
+        fail("sky light intensity is " + str(got))
+    return "sky light intensity 0.35"
+
+
 def read_bsp_crc(gltf):
     side = os.path.splitext(gltf)[0] + ".txt"
     if not os.path.isfile(side):
@@ -575,6 +718,9 @@ def main():
         if actor is None:
             fail("could not spawn " + name)
         actor.set_actor_label(name)
+        if model_index != 0 and name != "sky":
+            # The live picture draws movers itself. This copy would sit on top.
+            actor.tags.append("ioq3.inline")
         component = actor.static_mesh_component
         mobility = unreal.ComponentMobility.STATIC if model_index == 0 else unreal.ComponentMobility.MOVABLE
         component.set_mobility(mobility)
@@ -589,6 +735,12 @@ def main():
     fog_lines = spawn_fog_volumes(gltf, dest, actors)
     report.append("fog volumes " + str(len(fog_lines)))
     report.extend(fog_lines)
+    light_lines = spawn_map_lights(gltf, actors)
+    report.append("map lights " + str(len(light_lines)))
+    report.append("opaque emissive 0.45")
+    report.extend(light_lines)
+    report.append(spawn_sky_light(actors))
+    report.append(spawn_fill_light(actors))
 
     if not level.save_current_level():
         fail("could not save " + level_path)

@@ -2004,16 +2004,21 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 			goto fail;
 		}
 		first = 0;
-		if ( imageOf[s] >= 0 ) {
-			if ( !PorterTextAdd( json, "\"name\": " ) || !PorterJsonString( json, slots[s].texture ) || !PorterTextAddf( json, ", \"doubleSided\": true, \"pbrMetallicRoughness\": {\"baseColorFactor\": [1, 1, 1, 1], \"baseColorTexture\": {\"index\": %d}, \"metallicFactor\": 0, \"roughnessFactor\": 1}, \"emissiveTexture\": {\"index\": %d}, \"emissiveFactor\": [1, 1, 1]", imageOf[s], imageOf[s] ) ) {
+		{
+			/* OpenGL 2 lights a wall through the lightmap, then one overbright bit.
+			   A 1.0 emissive albedo is every texel fully lit, so opaque walls stay
+			   at 0.45 and the map lights plus Lumen make the bright pools. Flames
+			   and additive stages stay at 1. The sky stays fullbright. */
+			const char *family = slots[s].family[0] ? slots[s].family : "opaque";
+			const char *emit = !strcmp( family, "opaque" ) ? "0.45, 0.45, 0.45" : "1, 1, 1";
+			const char *alpha = ( !strcmp( family, "translucent" ) || !strcmp( family, "additive" ) ) ? "BLEND" : "OPAQUE";
+			if ( imageOf[s] >= 0 ) {
+				if ( !PorterTextAdd( json, "\"name\": " ) || !PorterJsonString( json, slots[s].texture ) || !PorterTextAddf( json, ", \"doubleSided\": true, \"pbrMetallicRoughness\": {\"baseColorFactor\": [1, 1, 1, 1], \"baseColorTexture\": {\"index\": %d}, \"metallicFactor\": 0, \"roughnessFactor\": 1}, \"emissiveTexture\": {\"index\": %d}, \"emissiveFactor\": [%s]", imageOf[s], imageOf[s], emit ) ) {
+					goto fail;
+				}
+			} else if ( !PorterTextAdd( json, "\"name\": " ) || !PorterJsonString( json, slots[s].texture ) || !PorterTextAddf( json, ", \"doubleSided\": true, \"pbrMetallicRoughness\": {\"baseColorFactor\": [0.55, 0.55, 0.55, 1], \"metallicFactor\": 0, \"roughnessFactor\": 1}, \"emissiveFactor\": [%s]", emit ) ) {
 				goto fail;
 			}
-		} else if ( !PorterTextAdd( json, "\"name\": " ) || !PorterJsonString( json, slots[s].texture ) || !PorterTextAdd( json, ", \"doubleSided\": true, \"pbrMetallicRoughness\": {\"baseColorFactor\": [0.55, 0.55, 0.55, 1], \"metallicFactor\": 0, \"roughnessFactor\": 1}" ) ) {
-			goto fail;
-		}
-		{
-			const char *family = slots[s].family[0] ? slots[s].family : "opaque";
-			const char *alpha = ( !strcmp( family, "translucent" ) || !strcmp( family, "additive" ) ) ? "BLEND" : "OPAQUE";
 			if ( !PorterTextAddf( json, ", \"alphaMode\": \"%s\", \"extras\": {\"quakeBlend\": \"%s\"}}", alpha, family ) ) {
 				goto fail;
 			}
