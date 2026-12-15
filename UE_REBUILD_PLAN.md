@@ -14,7 +14,7 @@ ioquake3 plays the match. Unreal only draws it. They stay two programs, and the 
 
 A builder turns the retail BSP into a local Unreal level. The BSP file is not replaced, and the mesh is not committed.
 
-![How the picture is built. pak0 goes through ue_porter and the Unreal import, then Ioq3Spike draws the level.](docs/ue-rebuild/build.png)
+![How the picture is built. pak0 goes through ue_porter and the Unreal import, then Ioq3Spike draws the level.](docs/ue-rebuild/how-built.png)
 
 ## Two copies of one map
 
