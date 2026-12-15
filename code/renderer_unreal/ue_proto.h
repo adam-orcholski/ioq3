@@ -43,7 +43,7 @@ smoke, blood, shell, and sprite. An older picture stops after the lights.
 #define UE_SPIKE_PORT		27971
 #define UE_SPIKE_VERSION	1
 #define UE_SPIKE_SCALE		2.54f
-#define UE_SPIKE_MAX_ENTS	128
+#define UE_SPIKE_MAX_ENTS	512
 #define UE_SPIKE_MAX_LIGHTS	32
 
 #define UE_MSG_HELLO	1
@@ -102,6 +102,7 @@ typedef struct ueDrawEnt_s {
 	float	backlerp;
 	int	renderfx;
 	int	reType;
+	int	shader;			/* customShader handle, 0 when the mesh texture is enough */
 } ueDrawEnt_t;
 
 typedef struct ueLightMsg_s {
@@ -112,6 +113,7 @@ typedef struct ueLightMsg_s {
 
 typedef struct ueFx_s {
 	int		kind;
+	int		shader;
 	unsigned char	rgba[4];
 	float		radius;
 	float		rotation;

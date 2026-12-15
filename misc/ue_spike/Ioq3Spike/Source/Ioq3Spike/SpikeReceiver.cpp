@@ -16,6 +16,7 @@
 #include "Materials/Material.h"
 #include "NiagaraComponent.h"
 #include "NiagaraSystem.h"
+#include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionMultiply.h"
@@ -229,31 +230,112 @@ namespace
 		return Material;
 	}
 
+	/* Depth test stays on so inner faces of the view gun do not paint over the skin. */
 	UMaterial* MakeTexturedViewMaterial(UObject* Outer, const FName Name, UTexture* Tex)
 	{
 		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
 		UMaterialExpressionTextureSample* Sample = NewObject<UMaterialExpressionTextureSample>(Material);
-		UMaterialExpressionConstant* Opacity = NewObject<UMaterialExpressionConstant>(Material);
 		Sample->Texture = Tex;
 		Sample->SamplerType = SAMPLERTYPE_Color;
-		Opacity->R = 1.f;
 		Sample->Material = Material;
-		Opacity->Material = Material;
 		Material->GetExpressionCollection().AddExpression(Sample);
-		Material->GetExpressionCollection().AddExpression(Opacity);
 		Material->MaterialDomain = MD_Surface;
-		Material->BlendMode = BLEND_Translucent;
+		Material->BlendMode = BLEND_Opaque;
 		Material->SetShadingModel(MSM_Unlit);
 		Material->TwoSided = true;
-		Material->bDisableDepthTest = true;
+		Material->bDisableDepthTest = false;
 		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
 		{
 			EditorData->EmissiveColor.Connect(0, Sample);
-			EditorData->Opacity.Connect(0, Opacity);
 		}
 		Material->UpdateCachedExpressionData();
 		Material->ForceRecompileForRendering();
 		return Material;
+	}
+
+	/* Muzzle flashes and impact models are blendfunc add. Black texels drop out,
+	   which is what keeps the spark from covering the gun as a solid card. */
+	UMaterial* MakeAddTextureMaterial(UObject* Outer, const FName Name, UTexture* Tex, bool bLinear)
+	{
+		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
+		UMaterialExpressionTextureSample* Sample = NewObject<UMaterialExpressionTextureSample>(Material);
+		Sample->Texture = Tex;
+		/* Effect images are stored linear. A Color sampler refuses to compile on them. */
+		Sample->SamplerType = bLinear ? SAMPLERTYPE_LinearColor : SAMPLERTYPE_Color;
+		Sample->Material = Material;
+		Material->GetExpressionCollection().AddExpression(Sample);
+		Material->MaterialDomain = MD_Surface;
+		Material->BlendMode = BLEND_Additive;
+		Material->SetShadingModel(MSM_Unlit);
+		Material->TwoSided = true;
+		Material->bDisableDepthTest = false;
+		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
+		{
+			EditorData->EmissiveColor.Connect(0, Sample);
+		}
+		Material->UpdateCachedExpressionData();
+		Material->ForceRecompileForRendering();
+		return Material;
+	}
+
+	/* A puff keeps its vertex color and gains the shader image.
+	   Smoke and blood store their shape in texture alpha. Vertex alpha fades them. */
+	UMaterial* MakeFxTextureMaterial(UObject* Outer, const FName Name, UTexture* Tex, EBlendMode Mode)
+	{
+		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
+		UMaterialExpressionTextureSample* Sample = NewObject<UMaterialExpressionTextureSample>(Material);
+		UMaterialExpressionVertexColor* VertexColor = NewObject<UMaterialExpressionVertexColor>(Material);
+		UMaterialExpressionMultiply* Tint = NewObject<UMaterialExpressionMultiply>(Material);
+		UMaterialExpressionComponentMask* TintRgb = NewObject<UMaterialExpressionComponentMask>(Material);
+		UMaterialExpressionMultiply* Emissive = NewObject<UMaterialExpressionMultiply>(Material);
+		Sample->Texture = Tex;
+		Sample->SamplerType = SAMPLERTYPE_LinearColor;
+		Sample->Material = Material;
+		VertexColor->Material = Material;
+		Tint->Material = Material;
+		TintRgb->Material = Material;
+		Emissive->Material = Material;
+		Material->GetExpressionCollection().AddExpression(Sample);
+		Material->GetExpressionCollection().AddExpression(VertexColor);
+		Material->GetExpressionCollection().AddExpression(Tint);
+		Material->GetExpressionCollection().AddExpression(TintRgb);
+		Material->GetExpressionCollection().AddExpression(Emissive);
+		Tint->A.Connect(0, Sample);
+		Tint->B.Connect(0, VertexColor);
+		TintRgb->Input.Connect(0, Tint);
+		TintRgb->R = true;
+		TintRgb->G = true;
+		TintRgb->B = true;
+		TintRgb->A = false;
+		/* Output 4 is the alpha scalar. Masking alpha out of the RGB plug does not compile. */
+		Emissive->A.Connect(0, TintRgb);
+		Emissive->B.Connect(4, VertexColor);
+		Material->MaterialDomain = MD_Surface;
+		Material->BlendMode = Mode;
+		Material->SetShadingModel(MSM_Unlit);
+		Material->TwoSided = true;
+		Material->bDisableDepthTest = false;
+		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
+		{
+			EditorData->EmissiveColor.Connect(0, Emissive);
+			if (Mode == BLEND_Translucent)
+			{
+				UMaterialExpressionMultiply* Opacity = NewObject<UMaterialExpressionMultiply>(Material);
+				Opacity->Material = Material;
+				Material->GetExpressionCollection().AddExpression(Opacity);
+				Opacity->A.Connect(4, Sample);
+				Opacity->B.Connect(4, VertexColor);
+				EditorData->Opacity.Connect(0, Opacity);
+			}
+		}
+		Material->UpdateCachedExpressionData();
+		Material->ForceRecompileForRendering();
+		return Material;
+	}
+
+	bool IsSparkModel(const FString& Name)
+	{
+		return Name.Contains(TEXT("_flash")) || Name.Contains(TEXT("weaphits/"));
 	}
 
 	/* Rails, bolts, and puffs are unlit. Additive kinds add, smoke and blood blend. */
@@ -322,10 +404,13 @@ namespace
 
 	bool FxUsesNiagara(int32 Kind)
 	{
-		return Kind == FxPlasma || Kind == FxSmoke || Kind == FxBlood || Kind == FxShell || Kind == FxSprite;
+		/* The textured quad is the effect. The stock Niagara template is a
+		   continuous fountain and does not match a Quake puff. */
+		(void)Kind;
+		return false;
 	}
 
-	void AddTube(TArray<FVector>& Verts, TArray<int32>& Indices, TArray<FLinearColor>& Colors, const FVector& A, const FVector& B, float Radius, const FLinearColor& Color)
+	void AddTube(TArray<FVector>& Verts, TArray<int32>& Indices, TArray<FLinearColor>& Colors, TArray<FVector2D>& UVs, const FVector& A, const FVector& B, float Radius, const FLinearColor& Color)
 	{
 		FVector Dir = B - A;
 		if (Dir.SizeSquared() < 1.f)
@@ -352,6 +437,7 @@ namespace
 			{
 				Verts.Add(At + Off[Corner] * Radius);
 				Colors.Add(Color);
+				UVs.Add(FVector2D((float)Corner / 4.f, End == 0 ? 0.f : 1.f));
 			}
 		}
 		for (int32 Corner = 0; Corner < 4; Corner++)
@@ -624,6 +710,51 @@ FMatrix ASpikeReceiver::EntityMatrix(const FSpikeEnt& Ent) const
 	return FMatrix(X, Y, Z, Ent.Origin);
 }
 
+UMaterialInterface* ASpikeReceiver::AddMaterialFor(int32 Handle)
+{
+	if (!Images.IsValidIndex(Handle) || !Images[Handle])
+	{
+		return nullptr;
+	}
+	if (AddByImage.Num() <= Handle)
+	{
+		AddByImage.SetNum(Handle + 1);
+	}
+	if (AddByImage[Handle])
+	{
+		return AddByImage[Handle];
+	}
+	UMaterial* Material = MakeAddTextureMaterial(this, MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikeAdd")), Images[Handle], true);
+	ModelMaterials.Add(Material);
+	AddByImage[Handle] = Material;
+	return Material;
+}
+
+UMaterialInterface* ASpikeReceiver::FxMaterialFor(int32 Handle, bool bBlend)
+{
+	if (!Images.IsValidIndex(Handle) || !Images[Handle])
+	{
+		return nullptr;
+	}
+	TArray<TObjectPtr<UMaterialInterface>>& Cache = bBlend ? FxBlendByImage : FxAddByImage;
+	if (Cache.Num() <= Handle)
+	{
+		Cache.SetNum(Handle + 1);
+	}
+	if (Cache[Handle])
+	{
+		return Cache[Handle];
+	}
+	UMaterial* Material = MakeFxTextureMaterial(
+		this,
+		MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikeFxTex")),
+		Images[Handle],
+		bBlend ? BLEND_Translucent : BLEND_Additive);
+	ModelMaterials.Add(Material);
+	Cache[Handle] = Material;
+	return Material;
+}
+
 void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 {
 	if (Mesh.ViewComponent)
@@ -631,6 +762,14 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 		Mesh.ViewComponent->DestroyComponent();
 		Mesh.ViewComponent = nullptr;
 	}
+	for (FMeshCopy& Copy : Mesh.Copies)
+	{
+		if (Copy.Component)
+		{
+			Copy.Component->DestroyComponent();
+		}
+	}
+	Mesh.Copies.Reset();
 	if (!Mesh.Component)
 	{
 		Mesh.Component = NewObject<UProceduralMeshComponent>(this);
@@ -642,6 +781,7 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 	Mesh.Colors.Reserve(Mesh.Vertices.Num());
 	Mesh.SkinMaterial = nullptr;
 	Mesh.ViewSkinMaterial = nullptr;
+	Mesh.AddMaterial = nullptr;
 	const bool bTextured = Mesh.AlbedoW > 0 && Mesh.AlbedoH > 0 && Mesh.Albedo.Num() == Mesh.AlbedoW * Mesh.AlbedoH * 4;
 	if (bTextured)
 	{
@@ -651,10 +791,13 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 			ModelTextures.Add(Tex);
 			UMaterial* Skin = MakeSkinMaterial(this, MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikeSkin")), Tex);
 			UMaterial* View = MakeTexturedViewMaterial(this, MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikeViewSkin")), Tex);
+			UMaterial* Add = MakeAddTextureMaterial(this, MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikeAdd")), Tex, false);
 			ModelMaterials.Add(Skin);
 			ModelMaterials.Add(View);
+			ModelMaterials.Add(Add);
 			Mesh.SkinMaterial = Skin;
 			Mesh.ViewSkinMaterial = View;
+			Mesh.AddMaterial = Add;
 		}
 		Mesh.Colors.Init(FLinearColor::White, Mesh.Vertices.Num());
 		Mesh.Albedo.Empty();
@@ -684,7 +827,11 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 		}
 	}
 	UMaterialInterface* Mat = WorldMaterial.Get();
-	if (Mesh.SkinMaterial)
+	if (IsSparkModel(Mesh.Name) && Mesh.AddMaterial)
+	{
+		Mat = Mesh.AddMaterial;
+	}
+	else if (Mesh.SkinMaterial)
 	{
 		Mat = Mesh.SkinMaterial;
 	}
@@ -741,7 +888,15 @@ void ASpikeReceiver::EnsureViewComponent(FSpikeMesh& Mesh)
 		Colors.Init(FLinearColor(0.72f, 0.62f, 0.42f), Mesh.Vertices.Num());
 	}
 	Mesh.ViewComponent->CreateMeshSection_LinearColor(0, Mesh.Vertices, Mesh.Indices, Mesh.Normals, Mesh.UVs, Colors, Tangents, false);
-	UMaterialInterface* ViewMat = Mesh.ViewSkinMaterial;
+	UMaterialInterface* ViewMat = nullptr;
+	if (IsSparkModel(Mesh.Name) && Mesh.AddMaterial)
+	{
+		ViewMat = Mesh.AddMaterial;
+	}
+	else
+	{
+		ViewMat = Mesh.ViewSkinMaterial;
+	}
 	if (!ViewMat)
 	{
 		ViewMat = ViewWeaponMaterial.Get();
@@ -754,6 +909,57 @@ void ASpikeReceiver::EnsureViewComponent(FSpikeMesh& Mesh)
 	Mesh.ViewComponent->SetTranslucentSortPriority(100);
 	Mesh.ViewComponent->SetVisibility(false);
 	Mesh.ViewComponent->SetCastShadow(false);
+}
+
+UProceduralMeshComponent* ASpikeReceiver::EnsureWorldCopy(FSpikeMesh& Mesh, int32 Index)
+{
+	if (Index <= 0)
+	{
+		return Mesh.Component;
+	}
+	const int32 Slot = Index - 1;
+	while (Mesh.Copies.Num() <= Slot)
+	{
+		FMeshCopy Copy;
+		Copy.Component = NewObject<UProceduralMeshComponent>(this);
+		Copy.Component->SetupAttachment(GetRootComponent());
+		Copy.Component->RegisterComponent();
+		Copy.Component->SetCastShadow(false);
+		Copy.Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		TArray<FProcMeshTangent> Tangents;
+		Copy.Component->CreateMeshSection_LinearColor(0, Mesh.Vertices, Mesh.Indices, Mesh.Normals, Mesh.UVs, Mesh.Colors, Tangents, false);
+		if (Mesh.Component && Mesh.Component->GetMaterial(0))
+		{
+			Copy.Component->SetMaterial(0, Mesh.Component->GetMaterial(0));
+		}
+		Copy.Component->SetVisibility(false);
+		Mesh.Copies.Add(Copy);
+	}
+	return Mesh.Copies[Slot].Component;
+}
+
+void ASpikeReceiver::PlaceWorldCopy(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, const FSpikeEnt& Ent, int32& CacheFrame, int32& CacheOld, float& CacheLerp)
+{
+	if (!Comp)
+	{
+		return;
+	}
+	Comp->SetVisibility(true);
+	Comp->SetCastShadow(false);
+	Comp->SetWorldTransform(FTransform(EntityMatrix(Ent)));
+	if (IsSparkModel(Mesh.Name))
+	{
+		UMaterialInterface* Spark = Ent.Shader > 0 ? AddMaterialFor(Ent.Shader) : nullptr;
+		if (!Spark)
+		{
+			Spark = Mesh.AddMaterial;
+		}
+		if (Spark)
+		{
+			Comp->SetMaterial(0, Spark);
+		}
+	}
+	PoseComponent(Mesh, Comp, Ent.Frame, Ent.OldFrame, Ent.Backlerp, CacheFrame, CacheOld, CacheLerp);
 }
 
 void ASpikeReceiver::PoseComponent(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, int32 Frame, int32 OldFrame, float Backlerp, int32& CacheFrame, int32& CacheOld, float& CacheLerp)
@@ -1099,7 +1305,7 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 	for (uint16 i = 0; i < NumEnts; i++)
 	{
 		const uint16 NameLen = ReadU16(P, End, Ok);
-		if (!Ok || NameLen > NameMax || P + NameLen + 68 > End)
+		if (!Ok || NameLen > NameMax || P + NameLen + 72 > End)
 		{
 			return;
 		}
@@ -1122,6 +1328,7 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 		Ent.Backlerp = ReadF32(P, End, Ok);
 		Ent.RenderFx = (int32)ReadU32(P, End, Ok);
 		ReadU32(P, End, Ok);
+		Ent.Shader = (int32)ReadU32(P, End, Ok);
 		if (!Ok)
 		{
 			return;
@@ -1167,13 +1374,13 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 			for (uint16 i = 0; i < NumFx; i++)
 			{
 				const uint16 Kind = ReadU16(P, End, Ok);
-				ReadU16(P, End, Ok);
+				const uint16 Image = ReadU16(P, End, Ok);
 				const uint8 R = Ok && P < End ? *P++ : 0;
 				const uint8 G = Ok && P < End ? *P++ : 0;
 				const uint8 B = Ok && P < End ? *P++ : 0;
 				const uint8 A = Ok && P < End ? *P++ : 0;
 				const float Radius = ReadF32(P, End, Ok);
-				ReadF32(P, End, Ok);
+				const float Rotation = ReadF32(P, End, Ok);
 				const float OxFx = ReadF32(P, End, Ok);
 				const float OyFx = ReadF32(P, End, Ok);
 				const float OzFx = ReadF32(P, End, Ok);
@@ -1186,10 +1393,20 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 				}
 				FSpikeFx One;
 				One.Kind = (int32)Kind;
+				One.Image = (int32)Image;
 				One.Origin = ConvertPoint(OxFx, OyFx, OzFx, Scale);
 				One.End = ConvertPoint(Ex, Ey, Ez, Scale);
 				One.Radius = FxRadius((int32)Kind, Radius) * Scale;
-				One.Color = FxColor((int32)Kind, R, G, B, A);
+				One.Rotation = Rotation;
+				if (One.Image > 0 && (int32)R + (int32)G + (int32)B == 0)
+				{
+					const float Alpha = A > 0 ? A / 255.f : 1.f;
+					One.Color = FLinearColor(1.f, 1.f, 1.f, Alpha);
+				}
+				else
+				{
+					One.Color = FxColor((int32)Kind, R, G, B, A);
+				}
 				NextFx.Add(One);
 			}
 		}
@@ -1213,6 +1430,23 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 
 void ASpikeReceiver::ApplyFx()
 {
+	if (!bPorterReady && !bUseFallbackWorld)
+	{
+		for (FFxSlot& Slot : FxSlots)
+		{
+			if (Slot.Mesh)
+			{
+				Slot.Mesh->SetVisibility(false);
+			}
+			if (Slot.Niagara)
+			{
+				Slot.Niagara->Deactivate();
+				Slot.Niagara->SetVisibility(false);
+				Slot.bOn = false;
+			}
+		}
+		return;
+	}
 	while (FxSlots.Num() < Fx.Num())
 	{
 		FFxSlot Slot;
@@ -1224,22 +1458,7 @@ void ASpikeReceiver::ApplyFx()
 		Slot.Mesh->RegisterComponent();
 		Slot.Mesh->SetCastShadow(false);
 		Slot.Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		if (SpriteNiagara)
-		{
-			Slot.Niagara = NewObject<UNiagaraComponent>(this);
-			Slot.Niagara->SetupAttachment(GetRootComponent());
-			Slot.Niagara->SetUsingAbsoluteLocation(true);
-			Slot.Niagara->SetUsingAbsoluteScale(true);
-			Slot.Niagara->SetAsset(SpriteNiagara);
-			Slot.Niagara->SetAutoActivate(false);
-			Slot.Niagara->RegisterComponent();
-		}
 		FxSlots.Add(Slot);
-	}
-	if (!bLoggedNiagara && SpriteNiagara && Fx.Num() > 0)
-	{
-		bLoggedNiagara = true;
-		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: niagara stand-in on %d effects"), Fx.Num());
 	}
 	for (int32 i = 0; i < FxSlots.Num(); i++)
 	{
@@ -1279,12 +1498,12 @@ void ASpikeReceiver::ApplyFx()
 				}
 				const float Wobble = FMath::Sin((float)GetWorld()->GetTimeSeconds() * 37.f) * 16.f;
 				const FVector Mid = (One.Origin + One.End) * 0.5f + Side * Wobble;
-				AddTube(Verts, Indices, Colors, One.Origin, Mid, One.Radius, One.Color);
-				AddTube(Verts, Indices, Colors, Mid, One.End, One.Radius * 0.65f, One.Color);
+				AddTube(Verts, Indices, Colors, UVs, One.Origin, Mid, One.Radius, One.Color);
+				AddTube(Verts, Indices, Colors, UVs, Mid, One.End, One.Radius * 0.65f, One.Color);
 			}
 			else
 			{
-				AddTube(Verts, Indices, Colors, One.Origin, One.End, One.Radius, One.Color);
+				AddTube(Verts, Indices, Colors, UVs, One.Origin, One.End, One.Radius, One.Color);
 			}
 			Slot.Mesh->SetWorldTransform(FTransform::Identity);
 		}
@@ -1297,15 +1516,32 @@ void ASpikeReceiver::ApplyFx()
 			Verts.Add(FVector(0.f, -R, R));
 			Indices.Append({ 0, 1, 2, 0, 2, 3 });
 			Colors.Init(One.Color, 4);
+			UVs.Add(FVector2D(0.f, 1.f));
+			UVs.Add(FVector2D(1.f, 1.f));
+			UVs.Add(FVector2D(1.f, 0.f));
+			UVs.Add(FVector2D(0.f, 0.f));
+			FRotator Face = FRotationMatrix::MakeFromX(CamForward).Rotator();
+			Face.Roll += One.Rotation;
 			Slot.Mesh->SetWorldLocation(One.Origin);
-			Slot.Mesh->SetWorldRotation(FRotationMatrix::MakeFromX(CamForward).Rotator());
+			Slot.Mesh->SetWorldRotation(Face);
 			Slot.Mesh->SetWorldScale3D(FVector::OneVector);
 		}
 		Normals.Init(FVector::UpVector, Verts.Num());
-		UVs.Init(FVector2D(0.f, 0.f), Verts.Num());
+		if (UVs.Num() != Verts.Num())
+		{
+			UVs.Init(FVector2D(0.f, 0.f), Verts.Num());
+		}
 		const bool bBlend = One.Kind == FxSmoke || One.Kind == FxBlood || One.Kind == FxShell;
+		UMaterialInterface* FxMat = One.Image > 0 ? FxMaterialFor(One.Image, bBlend) : nullptr;
+		if (!FxMat)
+		{
+			FxMat = bBlend ? FxBlendMaterial.Get() : FxAddMaterial.Get();
+		}
 		Slot.Mesh->CreateMeshSection_LinearColor(0, Verts, Indices, Normals, UVs, Colors, Tangents, false);
-		Slot.Mesh->SetMaterial(0, bBlend ? FxBlendMaterial : FxAddMaterial);
+		if (FxMat)
+		{
+			Slot.Mesh->SetMaterial(0, FxMat);
+		}
 		Slot.Mesh->SetVisibility(true);
 		if (Slot.Niagara && FxUsesNiagara(One.Kind))
 		{
@@ -1346,10 +1582,12 @@ void ASpikeReceiver::ShowPorterMap(const FString& BspName)
 		PorterStream = nullptr;
 		bPorterReady = false;
 	}
+	bUseFallbackWorld = false;
 	const FString Asset = FString::Printf(TEXT("/Game/Porter/%s_picture"), *Stem);
 	if (!FPackageName::DoesPackageExist(Asset))
 	{
 		PorterMap.Reset();
+		bUseFallbackWorld = true;
 		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: no porter level %s"), *Asset);
 		return;
 	}
@@ -1359,6 +1597,7 @@ void ASpikeReceiver::ShowPorterMap(const FString& BspName)
 	{
 		PorterStream = nullptr;
 		PorterMap.Reset();
+		bUseFallbackWorld = true;
 		UE_LOG(LogTemp, Warning, TEXT("ioq3 spike: porter level failed %s"), *Asset);
 		return;
 	}
@@ -1405,6 +1644,7 @@ void ASpikeReceiver::UpdatePorterLevel()
 		PorterStream = nullptr;
 		PorterMap.Reset();
 		bPorterReady = false;
+		bUseFallbackWorld = true;
 		return;
 	}
 	/* Real-time capture needs a sky-atmosphere material and asserts on this
@@ -1509,6 +1749,24 @@ void ASpikeReceiver::ApplyFrame()
 		{
 			continue;
 		}
+		/* Hold every live mesh until the textured level is up. Showing the
+		   colored world during that wait is the startup glitch. */
+		if (!bPorterReady && !bUseFallbackWorld)
+		{
+			Mesh.Component->SetVisibility(false);
+			if (Mesh.ViewComponent)
+			{
+				Mesh.ViewComponent->SetVisibility(false);
+			}
+			for (FMeshCopy& Copy : Mesh.Copies)
+			{
+				if (Copy.Component)
+				{
+					Copy.Component->SetVisibility(false);
+				}
+			}
+			continue;
+		}
 		if (Mesh.Name == TEXT("*0"))
 		{
 			Mesh.Component->SetWorldTransform(FTransform::Identity);
@@ -1516,8 +1774,8 @@ void ASpikeReceiver::ApplyFrame()
 			Mesh.Component->SetVisibility(!bPorterReady);
 			continue;
 		}
-		const FSpikeEnt* WorldEnt = nullptr;
 		const FSpikeEnt* ViewEnt = nullptr;
+		TArray<const FSpikeEnt*> WorldHits;
 		for (const FSpikeEnt& Ent : Ents)
 		{
 			if (Ent.Name != Mesh.Name)
@@ -1530,24 +1788,33 @@ void ASpikeReceiver::ApplyFrame()
 			}
 			else
 			{
-				WorldEnt = &Ent;
+				WorldHits.Add(&Ent);
 			}
 		}
-		if (!WorldEnt)
+		if (WorldHits.Num() < 1)
 		{
 			Mesh.Component->SetVisibility(false);
 		}
-		else
+		for (int32 Hit = 0; Hit < WorldHits.Num(); Hit++)
 		{
-			Mesh.Component->SetVisibility(true);
-			Mesh.Component->SetWorldTransform(FTransform(EntityMatrix(*WorldEnt)));
-			PoseComponent(Mesh, Mesh.Component, WorldEnt->Frame, WorldEnt->OldFrame, WorldEnt->Backlerp, Mesh.WorldFrame, Mesh.WorldOld, Mesh.WorldLerp);
-			if (!bLoggedSarge && Mesh.Name.Contains(TEXT("sarge/lower")) && WorldEnt->Frame > 0)
+			UProceduralMeshComponent* Comp = EnsureWorldCopy(Mesh, Hit);
+			int32& CacheFrame = Hit == 0 ? Mesh.WorldFrame : Mesh.Copies[Hit - 1].Frame;
+			int32& CacheOld = Hit == 0 ? Mesh.WorldOld : Mesh.Copies[Hit - 1].OldFrame;
+			float& CacheLerp = Hit == 0 ? Mesh.WorldLerp : Mesh.Copies[Hit - 1].Lerp;
+			PlaceWorldCopy(Mesh, Comp, *WorldHits[Hit], CacheFrame, CacheOld, CacheLerp);
+		}
+		for (int32 Extra = WorldHits.Num(); Extra <= Mesh.Copies.Num(); Extra++)
+		{
+			UProceduralMeshComponent* Comp = Extra == 0 ? Mesh.Component : Mesh.Copies[Extra - 1].Component;
+			if (Comp && Extra > 0)
 			{
-				bLoggedSarge = true;
-				UE_LOG(LogTemp, Display, TEXT("ioq3 spike: sarge frame %d old %d lerp %.2f at %s"),
-					WorldEnt->Frame, WorldEnt->OldFrame, WorldEnt->Backlerp, *WorldEnt->Origin.ToString());
+				Comp->SetVisibility(false);
 			}
+		}
+		if (!bLoggedSarge && Mesh.Name.Contains(TEXT("sarge/lower")) && WorldHits.Num() >= 2)
+		{
+			bLoggedSarge = true;
+			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: sarge bodies %d"), WorldHits.Num());
 		}
 		if (!ViewEnt)
 		{
@@ -1564,6 +1831,18 @@ void ASpikeReceiver::ApplyFrame()
 		}
 		Mesh.ViewComponent->SetVisibility(true);
 		Mesh.ViewComponent->SetWorldTransform(FTransform(EntityMatrix(*ViewEnt)));
+		if (IsSparkModel(Mesh.Name))
+		{
+			UMaterialInterface* Spark = ViewEnt->Shader > 0 ? AddMaterialFor(ViewEnt->Shader) : nullptr;
+			if (!Spark)
+			{
+				Spark = Mesh.AddMaterial;
+			}
+			if (Spark)
+			{
+				Mesh.ViewComponent->SetMaterial(0, Spark);
+			}
+		}
 		PoseComponent(Mesh, Mesh.ViewComponent, ViewEnt->Frame, ViewEnt->OldFrame, ViewEnt->Backlerp, Mesh.ViewFrame, Mesh.ViewOld, Mesh.ViewLerp);
 		if (!bLoggedViewWeapon)
 		{

@@ -37,6 +37,14 @@ public:
 	void DrawQuads(AHUD* Hud, float CanvasW, float CanvasH) const;
 
 private:
+	struct FMeshCopy
+	{
+		UProceduralMeshComponent* Component = nullptr;
+		int32 Frame = -1;
+		int32 OldFrame = -1;
+		float Lerp = -1.f;
+	};
+
 	struct FSpikeMesh
 	{
 		FString Name;
@@ -53,6 +61,7 @@ private:
 		int32 AlbedoH = 0;
 		UMaterialInterface* SkinMaterial = nullptr;
 		UMaterialInterface* ViewSkinMaterial = nullptr;
+		UMaterialInterface* AddMaterial = nullptr;
 		int32 WorldFrame = -1;
 		int32 WorldOld = -1;
 		float WorldLerp = -1.f;
@@ -61,6 +70,8 @@ private:
 		float ViewLerp = -1.f;
 		UProceduralMeshComponent* Component = nullptr;
 		UProceduralMeshComponent* ViewComponent = nullptr;
+		/* Extra world copies. Slot 0 is Component. Each bot and effect gets one. */
+		TArray<FMeshCopy> Copies;
 	};
 
 	struct FSpikeEnt
@@ -72,6 +83,7 @@ private:
 		int32 OldFrame = 0;
 		float Backlerp = 0.f;
 		int32 RenderFx = 0;
+		int32 Shader = 0;
 	};
 
 	struct FWatchKey
@@ -106,9 +118,11 @@ private:
 	struct FSpikeFx
 	{
 		int32 Kind = 0;
+		int32 Image = 0;
 		FVector Origin = FVector::ZeroVector;
 		FVector End = FVector::ZeroVector;
 		float Radius = 0.f;
+		float Rotation = 0.f;
 		FLinearColor Color = FLinearColor::White;
 	};
 
@@ -124,10 +138,14 @@ private:
 	void Consume(const uint8* Data, int32 Len);
 	void BuildMesh(FSpikeMesh& Mesh);
 	void EnsureViewComponent(FSpikeMesh& Mesh);
+	UProceduralMeshComponent* EnsureWorldCopy(FSpikeMesh& Mesh, int32 Index);
+	void PlaceWorldCopy(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, const FSpikeEnt& Ent, int32& CacheFrame, int32& CacheOld, float& CacheLerp);
 	void PoseComponent(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, int32 Frame, int32 OldFrame, float Backlerp, int32& CacheFrame, int32& CacheOld, float& CacheLerp);
 	void ApplyFrame();
 	void ApplyLights();
 	void ApplyFx();
+	UMaterialInterface* AddMaterialFor(int32 Handle);
+	UMaterialInterface* FxMaterialFor(int32 Handle, bool bBlend);
 	void ShowPorterMap(const FString& BspName);
 	void UpdatePorterLevel();
 	void AddFillLight(const FRotator& Rotation);
@@ -176,6 +194,9 @@ private:
 	TArray<FSpikeLight> Lights;
 	TArray<FSpikeFx> Fx;
 	TArray<FFxSlot> FxSlots;
+	TArray<TObjectPtr<UMaterialInterface>> AddByImage;
+	TArray<TObjectPtr<UMaterialInterface>> FxAddByImage;
+	TArray<TObjectPtr<UMaterialInterface>> FxBlendByImage;
 
 	UPROPERTY()
 	TArray<TObjectPtr<UPointLightComponent>> LightPool;
@@ -210,6 +231,9 @@ private:
 	bool bLoggedFx = false;
 	bool bLoggedNiagara = false;
 	bool bPorterReady = false;
+	/* Colored world mesh. Stays off while a porter level is loading, so the
+	   startup view is not the inside of that mesh. */
+	bool bUseFallbackWorld = false;
 	FString PorterMap;
 	ULevelStreamingDynamic* PorterStream = nullptr;
 

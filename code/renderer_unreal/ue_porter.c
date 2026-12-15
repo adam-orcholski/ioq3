@@ -859,6 +859,51 @@ static void PorterDescribe( const porterShader_t *tab, int count, expPrim_t *pri
 	prim->odd[0] = '\0';
 }
 
+/* The albedo is the stage whose file stem is the shader's last path
+   component. Effect underlays (firegorre, proto_gruel) are earlier maps
+   and are not that picture. Comparison ignores case and the suffix. */
+static int PorterStemMatch( const char *shaderName, const char *imagePath ) {
+	const char *base = shaderName;
+	const char *file = imagePath;
+	const char *scan;
+	char stem[96];
+	char *dot;
+	if ( !shaderName || !shaderName[0] || !imagePath || !imagePath[0] ) {
+		return 0;
+	}
+	for ( scan = shaderName; *scan; scan++ ) {
+		if ( *scan == '/' || *scan == '\\' ) {
+			base = scan + 1;
+		}
+	}
+	for ( scan = imagePath; *scan; scan++ ) {
+		if ( *scan == '/' || *scan == '\\' ) {
+			file = scan + 1;
+		}
+	}
+	Q_strncpyz( stem, file, sizeof( stem ) );
+	dot = strrchr( stem, '.' );
+	if ( dot && dot != stem ) {
+		*dot = '\0';
+	}
+	return !Q_stricmp( base, stem );
+}
+
+/* Keep the first real image until a stage is named like the shader. */
+static void PorterNoteImage( char *texture, int textureLen, int *named, const char *shaderName, const char *imagePath ) {
+	if ( !imagePath || !imagePath[0] || imagePath[0] == '$' ) {
+		return;
+	}
+	if ( PorterStemMatch( shaderName, imagePath ) ) {
+		Q_strncpyz( texture, imagePath, textureLen );
+		*named = 1;
+		return;
+	}
+	if ( !texture[0] && !*named ) {
+		Q_strncpyz( texture, imagePath, textureLen );
+	}
+}
+
 /* An argument that is a brace belongs to the shader structure, not the keyword. */
 static void PorterArg( char **p, int *depth, char *out, int outLen ) {
 	char *tok = COM_ParseExt( p, qtrue );
@@ -887,6 +932,7 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 		int deform = 0;
 		int turb = 0;
 		int anim = 0;
+		int named = 0;
 		int hasFog = 0;
 		float fogColor[3];
 		float fogDepth = 0;
@@ -909,6 +955,7 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 		}
 		depth = 1;
 		texture[0] = '\0';
+		named = 0;
 		while ( depth > 0 ) {
 			char key[64];
 			tok = COM_ParseExt( &p, qtrue );
@@ -956,9 +1003,7 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 			} else if ( !Q_stricmp( key, "map" ) || !Q_stricmp( key, "clampmap" ) ) {
 				char arg[96];
 				PorterArg( &p, &depth, arg, (int)sizeof( arg ) );
-				if ( arg[0] && arg[0] != '$' && !texture[0] ) {
-					Q_strncpyz( texture, arg, sizeof( texture ) );
-				}
+				PorterNoteImage( texture, (int)sizeof( texture ), &named, name, arg );
 			} else if ( !Q_stricmp( key, "fogparms" ) ) {
 				char *t;
 				float color[3];
@@ -1002,10 +1047,23 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 			} else if ( !Q_stricmp( key, "animmap" ) ) {
 				char arg[96];
 				anim = 1;
+				/* Frequency, then every frame on this line. A later frame can
+				   be the surface (flame2) while frame 1 is the underlay. */
 				PorterArg( &p, &depth, arg, (int)sizeof( arg ) );
-				PorterArg( &p, &depth, arg, (int)sizeof( arg ) );
-				if ( arg[0] && arg[0] != '$' && !texture[0] ) {
-					Q_strncpyz( texture, arg, sizeof( texture ) );
+				for ( ;; ) {
+					char *frame = COM_ParseExt( &p, qfalse );
+					if ( !frame[0] ) {
+						break;
+					}
+					if ( frame[0] == '{' || frame[0] == '}' ) {
+						if ( frame[0] == '{' ) {
+							depth++;
+						} else {
+							depth--;
+						}
+						break;
+					}
+					PorterNoteImage( texture, (int)sizeof( texture ), &named, name, frame );
 				}
 			}
 		}
@@ -2917,7 +2975,7 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 		fprintf( out, "shader scripts %d files, %d definitions, first definition wins\n", scriptCount, shaderCount );
 		fprintf( out, "family comes from surfaceparm sky, skyparms, and blendFunc\n" );
 		fprintf( out, "a surface with no script is opaque and implicit\n" );
-		fprintf( out, "texture is the first map, clampmap, or animMap image\n" );
+		fprintf( out, "texture is the map, clampmap, or animMap image named like the shader, else the first image\n" );
 		fprintf( out, "albedo is the first map image, copied beside the glTF, and is not committed\n" );
 		fprintf( out, "tga pictures are written as png\n" );
 		fprintf( out, "positions are glTF meters (qx, qz, -qy) * 0.0254\n" );

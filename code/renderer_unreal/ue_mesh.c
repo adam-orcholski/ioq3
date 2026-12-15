@@ -881,13 +881,20 @@ int UE_AcceptPlayerModel( const char *name ) {
 }
 
 int UE_AcceptWeaponModel( const char *name ) {
-	const char *prefix = "models/weapons2/";
-
-	if ( !name || Q_stricmpn( name, prefix, (int)strlen( prefix ) ) ) {
+	if ( !name ) {
 		return 0;
 	}
 	if ( strstr( name, ".skin" ) || strstr( name, ".shader" ) ) {
 		return 0;
 	}
-	return 1;
+	if ( !Q_stricmpn( name, "models/weapons2/", 16 ) ) {
+		return 1;
+	}
+	if ( !Q_stricmpn( name, "models/weaphits/", 16 ) ) {
+		return 1;
+	}
+	if ( !Q_stricmpn( name, "models/ammo/", 12 ) ) {
+		return 1;
+	}
+	return 0;
 }

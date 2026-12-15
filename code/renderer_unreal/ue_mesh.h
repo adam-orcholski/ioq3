@@ -66,7 +66,7 @@ void UE_FreePose( ueMd3Pose_t *pose );
 int UE_AcceptPlayerModel( const char *name );
 void UE_ResetPlayerFilter( void );
 
-/* 1 when name is a view or world weapon under models/weapons2. */
+/* 1 for a weapon, a muzzle flash, an impact model, or a projectile. */
 int UE_AcceptWeaponModel( const char *name );
 
 #endif

@@ -1529,6 +1529,7 @@ static void UE_PushFx( ueFrame_t *frame, int kind, const refEntity_t *ent ) {
 	}
 	fx = &frame->fx[frame->numFx++];
 	fx->kind = kind;
+	fx->shader = (int)ent->customShader;
 	fx->rgba[0] = ent->shaderRGBA[0];
 	fx->rgba[1] = ent->shaderRGBA[1];
 	fx->rgba[2] = ent->shaderRGBA[2];
@@ -1566,20 +1567,15 @@ static void UE_RenderScene( const refdef_t *fd ) {
 	frame.fov_y = fd->fov_y;
 	frame.time = fd->time;
 	frame.rdflags = fd->rdflags;
-	/* Beams and shells first, so a long rail's rings cannot crowd them out. */
+	/* Beams first, so a long rail's rings cannot crowd them out. */
+
 	for ( i = 0; i < ue_numScene; i++ ) {
 		const refEntity_t *ent = &ue_scene[i];
-		ueStoredModel_t *model;
 		int kind = 0;
 		if ( ent->reType == RT_RAIL_CORE ) {
 			kind = UE_FX_RAIL;
 		} else if ( ent->reType == RT_LIGHTNING || ent->reType == RT_BEAM ) {
 			kind = UE_FX_LIGHTNING;
-		} else if ( ent->reType == RT_MODEL ) {
-			model = UE_ByHandle( ent->hModel );
-			if ( model && UE_Has( model->name, "shells/" ) ) {
-				kind = UE_FX_SHELL;
-			}
 		}
 		if ( kind ) {
 			UE_PushFx( &frame, kind, ent );
@@ -1611,10 +1607,6 @@ static void UE_RenderScene( const refdef_t *fd ) {
 		if ( !Q_stricmp( model->name, "*0" ) ) {
 			continue;
 		}
-		/* Brass is a Niagara stand-in, not a second copy of the shell mesh. */
-		if ( UE_Has( model->name, "shells/" ) ) {
-			continue;
-		}
 		dst = &frame.ents[frame.numEnts++];
 		Q_strncpyz( dst->name, model->name, sizeof( dst->name ) );
 		VectorCopy( ent->origin, dst->origin );
@@ -1628,6 +1620,13 @@ static void UE_RenderScene( const refdef_t *fd ) {
 		dst->backlerp = ent->backlerp;
 		dst->renderfx = ent->renderfx;
 		dst->reType = (int)ent->reType;
+		dst->shader = (int)ent->customShader;
+	}
+	for ( i = 0; i < frame.numEnts; i++ ) {
+		UE_EnsureImage( frame.ents[i].shader );
+	}
+	for ( i = 0; i < frame.numFx; i++ ) {
+		UE_EnsureImage( frame.fx[i].shader );
 	}
 	frame.numLights = ue_numLights;
 	if ( frame.numLights > UE_SPIKE_MAX_LIGHTS ) {

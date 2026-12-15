@@ -177,7 +177,7 @@ unsigned char *UE_PackFrame( const ueFrame_t *frame, int *outLen ) {
 
 	for ( e = 0; e < frame->numEnts; e++ ) {
 		payloadLen += 2 + UE_NameLen( frame->ents[e].name );
-		payloadLen += ( 3 + 9 ) * 4 + 8 + 4 + 8;
+		payloadLen += ( 3 + 9 ) * 4 + 8 + 4 + 12;
 	}
 	payloadLen += 2;
 	payloadLen += frame->numLights * ( 3 + 1 + 3 ) * 4;
@@ -234,6 +234,8 @@ unsigned char *UE_PackFrame( const ueFrame_t *frame, int *outLen ) {
 		w += 4;
 		UE_PutU32( w, (unsigned)ent->reType );
 		w += 4;
+		UE_PutU32( w, (unsigned)ent->shader );
+		w += 4;
 	}
 	UE_PutU16( w, (unsigned)frame->numLights );
 	w += 2;
@@ -257,7 +259,7 @@ unsigned char *UE_PackFrame( const ueFrame_t *frame, int *outLen ) {
 		int k;
 		UE_PutU16( w, (unsigned)fx->kind );
 		w += 2;
-		UE_PutU16( w, 0 );
+		UE_PutU16( w, (unsigned)fx->shader );
 		w += 2;
 		w[0] = fx->rgba[0];
 		w[1] = fx->rgba[1];
