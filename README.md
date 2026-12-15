@@ -73,6 +73,8 @@ This branch keeps [ioquake3](https://github.com/ioquake/ioq3) as the game. A sec
 
 You need a legal copy of Quake III Arena. The pk3 files are not in this repo. Maps you import into Unreal are retail data. Leave them out of git. `Content/Porter` is already ignored.
 
+Phase 7 keeps the structural shell (floors, walls, ceilings, doors) so movement and shots stay on the BSP. Ornaments, effects, surface materials, players, and weapons are remade from scratch, inspired by the retail look and not copied from it. Phase 8, not built yet, is the download for someone who does not install Visual Studio or Unreal: the two programs and those new materials. The picture builds the shell from that player's Steam `pak0` and does not ship the mesh.
+
 ### Install
 
 1. Install [Quake III Arena](https://ioquake3.org/buy). Remember the folder that contains `baseq3\pak0.pk3`. Below, that folder is `Q3`. A Steam copy is often `D:\SteamLibrary\steamapps\common\Quake 3 Arena`.
@@ -113,7 +115,7 @@ set IOQ3_PORTER_GLTF=%TEMP%\ioq3-spike\porter\q3dm1.gltf
 "%UE%\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "%CD%\misc\ue_spike\Ioq3Spike\Ioq3Spike.uproject" -ExecutePythonScript="%CD%\misc\ue_porter\import_gltf.py" -stdout -FullStdOutLogOutput -unattended -nosplash -DDC-ForceMemoryCache
 ```
 
-In PowerShell, `%TEMP%` and `%Q3%` are not expanded. Use `$env:TEMP`, and set `IOQ3_PORTER_GLTF` with `$env:IOQ3_PORTER_GLTF = ...` before the commandlet. Do not pass `-NullRHI`. Nanite has to build.
+In PowerShell, `%TEMP%` and `%Q3%` are not expanded. Use `$env:TEMP`, and set `IOQ3_PORTER_GLTF` with `$env:IOQ3_PORTER_GLTF = ...` before the commandlet. Do not pass `-NullRHI`. The importer leaves Nanite off and checks that the saved mesh still has the solid triangle count. Enabling Nanite replaces LOD 0 with a reduced fallback. Set `IOQ3_PORTER_MESH_ONLY=1` to replace the meshes and leave the picture level, including its saved lights, in place.
 
 When it works, `%TEMP%\ioq3-spike\porter\q3dm1.import.txt` starts with `IMPORT q3dm1`. A failure prints `IMPORT FAIL` in `misc\ue_spike\Ioq3Spike\Saved\Logs\Ioq3Spike.log`. Repeat the export and the import with `maps/q3dm2.bsp` for the other checked map. A map you have not imported stays on the colored mesh.
 
@@ -137,7 +139,7 @@ If the picture does not open, the engine was not in the `5.9` registry value and
 +set ue_editor "%UE%\Engine\Binaries\Win64\UnrealEditor.exe" +set ue_project "%CD%\misc\ue_spike\Ioq3Spike\Ioq3Spike.uproject"
 ```
 
-Closing the Unreal window ends the picture and leaves it closed. Quit ioquake3 from its console (`quit`) or stop that process. If a crash left `ioq3.pid` in the home `baseq3` folder, the next start asks about a safe video mode. Choose No, or delete that pid file while the game is not running.
+Closing the Unreal window quits ioquake3. You can also quit from its console (`quit`). A console line needs a leading `/`, or the game treats it as chat. Slash and hyphen are both accepted. If a crash left `ioq3.pid` in the home `baseq3` folder, the next start asks about a safe video mode. Choose No, or delete that pid file while the game is not running.
 
 `ue_spike_view` is a software checker on the same port. Leave it closed while you play.
 
@@ -151,7 +153,7 @@ Close the editor first. `UE` is the engine root.
 "%UE%\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun -project="%CD%\misc\ue_spike\Ioq3Spike\Ioq3Spike.uproject" -noP4 -platform=Win64 -clientconfig=Development -build -cook -stage -pak -archive -archivedirectory="%CD%\build-spike\picture"
 ```
 
-The staged exe is `build-spike\picture\Windows\Ioq3Spike.exe`. Materials live in `Content/Spike` and are created with `misc/ue_porter/make_spike_materials.py` through `UnrealEditor-Cmd -ExecutePythonScript`. Imported maps under `Content/Porter` are retail data and are not part of this package. A map that was not imported stays the colored mesh.
+The staged exe is `build-spike\picture\Windows\Ioq3Spike.exe`. Materials live in `Content/Spike` and are created with `misc/ue_porter/make_spike_materials.py` through `UnrealEditor-Cmd -ExecutePythonScript`. Those materials are project files and are cooked. Imported maps under `Content/Porter` are retail data and must not be cooked into a download. A map that was not imported stays the colored mesh. Phase 8 is the later step that builds that shell on the player's machine from their own `pak0`.
 
 
 # Thank You:
