@@ -602,6 +602,13 @@ void ASpikeReceiver::BeginPlay()
 		{
 			It->Destroy();
 		}
+		/* Look through this camera while the map is still hidden. The
+		   controller's own view sits at the origin, inside the brushes. */
+		if (APlayerController* PC = World->GetFirstPlayerController())
+		{
+			PC->bAutoManageActiveCameraTarget = false;
+			PC->SetViewTarget(this);
+		}
 	}
 	const FKey Letters[] = {
 		EKeys::A, EKeys::B, EKeys::C, EKeys::D, EKeys::E, EKeys::F, EKeys::G, EKeys::H,
@@ -1537,8 +1544,18 @@ void ASpikeReceiver::ApplyFx()
 		{
 			FxMat = bBlend ? FxBlendMaterial.Get() : FxAddMaterial.Get();
 		}
-		Slot.Mesh->CreateMeshSection_LinearColor(0, Verts, Indices, Normals, UVs, Colors, Tangents, false);
-		if (FxMat)
+		/* Create allocates a new buffer. A shot that keeps its vertex count
+		   only needs the positions replaced. */
+		const FProcMeshSection* Existing = Slot.Mesh->GetProcMeshSection(0);
+		if (Existing && Existing->ProcVertexBuffer.Num() == Verts.Num())
+		{
+			Slot.Mesh->UpdateMeshSection_LinearColor(0, Verts, Normals, UVs, Colors, Tangents);
+		}
+		else
+		{
+			Slot.Mesh->CreateMeshSection_LinearColor(0, Verts, Indices, Normals, UVs, Colors, Tangents, false);
+		}
+		if (FxMat && Slot.Mesh->GetMaterial(0) != FxMat)
 		{
 			Slot.Mesh->SetMaterial(0, FxMat);
 		}
@@ -1581,7 +1598,9 @@ void ASpikeReceiver::ShowPorterMap(const FString& BspName)
 		PorterStream->SetIsRequestingUnloadAndRemoval(true);
 		PorterStream = nullptr;
 		bPorterReady = false;
+		bPorterLoaded = false;
 	}
+	bHaveView = false;
 	bUseFallbackWorld = false;
 	const FString Asset = FString::Printf(TEXT("/Game/Porter/%s_picture"), *Stem);
 	if (!FPackageName::DoesPackageExist(Asset))
@@ -1592,7 +1611,11 @@ void ASpikeReceiver::ShowPorterMap(const FString& BspName)
 		return;
 	}
 	bool bOk = false;
-	PorterStream = ULevelStreamingDynamic::LoadLevelInstance(GetWorld(), Asset, FVector::ZeroVector, FRotator::ZeroRotator, bOk);
+	/* bInitiallyVisible defaults on. The load then draws the map from the
+	   origin for the whole upload, which is the startup crystal. */
+	ULevelStreamingDynamic::FLoadLevelInstanceParams Params(GetWorld(), Asset, FTransform::Identity);
+	Params.bInitiallyVisible = false;
+	PorterStream = ULevelStreamingDynamic::LoadLevelInstance(Params, bOk);
 	if (!bOk || !PorterStream)
 	{
 		PorterStream = nullptr;
@@ -1603,12 +1626,25 @@ void ASpikeReceiver::ShowPorterMap(const FString& BspName)
 	}
 	PorterMap = Stem;
 	bPorterReady = false;
+	bPorterLoaded = false;
+	PorterStream->SetShouldBeVisible(false);
 	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: loading porter level %s"), *Asset);
+}
+
+void ASpikeReceiver::RevealPorter()
+{
+	if (!bPorterLoaded || !bHaveView || bPorterReady || !PorterStream)
+	{
+		return;
+	}
+	PorterStream->SetShouldBeVisible(true);
+	bPorterReady = true;
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: porter level %s shown"), *PorterMap);
 }
 
 void ASpikeReceiver::UpdatePorterLevel()
 {
-	if (!PorterStream || bPorterReady)
+	if (!PorterStream || bPorterLoaded)
 	{
 		return;
 	}
@@ -1629,6 +1665,22 @@ void ASpikeReceiver::UpdatePorterLevel()
 		if (Label.Contains(TEXT("sky_light")))
 		{
 			bHasSky = true;
+		}
+		/* Stair treads face up, so the horizontal hall fill misses them.
+		   The downward fill is what lights those tops and the floors. */
+		if (Label == TEXT("ioq3_fill_down"))
+		{
+			if (UDirectionalLightComponent* Down = Actor->FindComponentByClass<UDirectionalLightComponent>())
+			{
+				Down->SetIntensity(4.f);
+			}
+		}
+		if (ULightComponent* Lamp = Actor->FindComponentByClass<ULightComponent>())
+		{
+			if (!Actor->FindComponentByClass<USkyLightComponent>())
+			{
+				Lamp->SetSpecularScale(0.f);
+			}
 		}
 		if (Actor->ActorHasTag(TEXT("ioq3.inline")) || (Label.StartsWith(TEXT("model")) && !Label.StartsWith(TEXT("model0"))))
 		{
@@ -1663,8 +1715,8 @@ void ASpikeReceiver::UpdatePorterLevel()
 		SkyLight->MarkRenderStateDirty();
 		break;
 	}
-	bPorterReady = true;
-	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: porter level %s visible, hid %d movers"), *PorterMap, Hidden);
+	bPorterLoaded = true;
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: porter level %s loaded, hid %d movers"), *PorterMap, Hidden);
 }
 
 void ASpikeReceiver::DrawQuads(AHUD* Hud, float CanvasW, float CanvasH) const
@@ -1728,9 +1780,11 @@ void ASpikeReceiver::ApplyLights()
 		Bulb->SetVisibility(true);
 		Bulb->SetWorldLocation(Lit.Origin);
 		Bulb->SetAttenuationRadius(FMath::Max(Lit.Radius, 16.f));
-		/* Radius is already centimeters. A Quake 300-unit flash is about 760 cm
-		   and lands near intensity 100, enough to tint a wall without washing it. */
-		Bulb->SetIntensity(FMath::Clamp(Lit.Radius * 0.15f * FMath::Max(Bright, 0.2f), 30.f, 500.f));
+		/* Quake's intensity value is the radius. The center of the glow is a
+		   tint near the hall fill, and a rocket blast is wider, not brighter.
+		   Specular stays off so the steps do not sparkle. */
+		Bulb->SetSpecularScale(0.f);
+		Bulb->SetIntensity(FMath::Clamp(15.f * FMath::Max(Bright, 0.25f), 4.f, 20.f));
 		Bulb->SetLightColor(Lit.Color);
 	}
 	if (!bLoggedLight && Lights.Num() > 0)
@@ -1879,6 +1933,14 @@ void ASpikeReceiver::ApplyFrame()
 			ViewTarget == this ? TEXT("receiver") : TEXT("other"));
 		LoggedCamOrigin = CamOrigin;
 		bLoggedFrame = true;
+	}
+	/* The first frame only places the camera. Showing the map on that same
+	   frame still renders the origin view, which is inside the mesh. */
+	const bool bViewWasReady = bHaveView;
+	bHaveView = true;
+	if (bViewWasReady)
+	{
+		RevealPorter();
 	}
 	for (const FSpikeEnt& Ent : Ents)
 	{
@@ -2210,6 +2272,16 @@ static void WriteViewportStill()
 void ASpikeReceiver::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	static double FpsWindow = 0.0;
+	static int32 FpsFrames = 0;
+	FpsWindow += DeltaSeconds;
+	FpsFrames++;
+	if (FpsWindow >= 2.0)
+	{
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: fps %.0f"), FpsFrames / FpsWindow);
+		FpsWindow = 0.0;
+		FpsFrames = 0;
+	}
 	Poll();
 	UpdatePorterLevel();
 	if (bPorterReady)

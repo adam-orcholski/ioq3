@@ -422,7 +422,9 @@ static void UE_LaunchPicture( void ) {
 		ri.Printf( PRINT_ALL, "unreal picture was not launched. Set ue_editor and ue_project.\n" );
 		return;
 	}
-	_snwprintf( cmd, ARRAY_LEN( cmd ), L"\"%s\" \"%s\" -game -log -windowed -ResX=1280 -ResY=720 -nosplash", editor, project );
+	/* Python is for the importer commandlet, not this window. The built-in
+	   game-feature plugins are skipped in DefaultEngine.ini. */
+	_snwprintf( cmd, ARRAY_LEN( cmd ), L"\"%s\" \"%s\" -game -log -windowed -ResX=1280 -ResY=720 -nosplash -NoVerifyGC -DisablePlugins=PythonScriptPlugin", editor, project );
 	cmd[ARRAY_LEN( cmd ) - 1] = 0;
 	memset( &si, 0, sizeof( si ) );
 	si.cb = sizeof( si );

@@ -148,6 +148,7 @@ private:
 	UMaterialInterface* FxMaterialFor(int32 Handle, bool bBlend);
 	void ShowPorterMap(const FString& BspName);
 	void UpdatePorterLevel();
+	void RevealPorter();
 	void AddFillLight(const FRotator& Rotation);
 	void CaptureInput();
 	void SendInput();
@@ -231,6 +232,10 @@ private:
 	bool bLoggedFx = false;
 	bool bLoggedNiagara = false;
 	bool bPorterReady = false;
+	/* The streamed level is loaded, but still hidden. Showing it before the
+	   first Quake camera leaves the view inside the mesh. */
+	bool bPorterLoaded = false;
+	bool bHaveView = false;
 	/* Colored world mesh. Stays off while a porter level is loading, so the
 	   startup view is not the inside of that mesh. */
 	bool bUseFallbackWorld = false;
