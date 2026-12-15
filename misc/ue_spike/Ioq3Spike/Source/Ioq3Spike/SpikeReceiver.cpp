@@ -16,13 +16,6 @@
 #include "Materials/Material.h"
 #include "NiagaraComponent.h"
 #include "NiagaraSystem.h"
-#include "Materials/MaterialExpressionComponentMask.h"
-#include "Materials/MaterialExpressionCustom.h"
-#include "Materials/MaterialExpressionConstant.h"
-#include "Materials/MaterialExpressionConstant3Vector.h"
-#include "Materials/MaterialExpressionMultiply.h"
-#include "Materials/MaterialExpressionTextureSample.h"
-#include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
 #include "Sockets.h"
@@ -87,93 +80,46 @@ namespace
 		return Tex;
 	}
 
-	void FinishLitEmissive(UMaterial* Material, UMaterialExpression* ColorExpr)
+	/* Saved under /Game/Spike by make_spike_materials.py. A cooked game cannot
+	   build these graphs. Instances only swap the texture or the color. */
+	UMaterialInterface* SpikeMat(const TCHAR* Path)
 	{
-		UMaterialExpressionConstant* Rough = NewObject<UMaterialExpressionConstant>(Material);
-		UMaterialExpressionConstant* Spec = NewObject<UMaterialExpressionConstant>(Material);
-		Rough->R = 1.f;
-		Spec->R = 0.f;
-		Material->MaterialDomain = MD_Surface;
-		Material->BlendMode = BLEND_Opaque;
-		Material->SetShadingModel(MSM_DefaultLit);
-		Material->TwoSided = true;
-		ColorExpr->Material = Material;
-		Rough->Material = Material;
-		Spec->Material = Material;
-		Material->GetExpressionCollection().AddExpression(ColorExpr);
-		Material->GetExpressionCollection().AddExpression(Rough);
-		Material->GetExpressionCollection().AddExpression(Spec);
-		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
+		UMaterialInterface* Mat = LoadObject<UMaterialInterface>(nullptr, Path);
+		if (!Mat)
 		{
-			EditorData->EmissiveColor.Connect(0, ColorExpr);
-			EditorData->BaseColor.Connect(0, ColorExpr);
-			EditorData->Roughness.Connect(0, Rough);
-			EditorData->Specular.Connect(0, Spec);
+			UE_LOG(LogTemp, Warning, TEXT("ioq3 spike: material missing %s"), Path);
 		}
-		Material->UpdateCachedExpressionData();
-		Material->ForceRecompileForRendering();
+		return Mat;
 	}
 
-	void FinishUnlit(UMaterial* Material, UMaterialExpression* Emissive)
+	UMaterialInstanceDynamic* SpikeColor(UObject* Outer, const TCHAR* Path, const FLinearColor& Color)
 	{
-		Material->MaterialDomain = MD_Surface;
-		Material->BlendMode = BLEND_Opaque;
-		Material->SetShadingModel(MSM_Unlit);
-		Material->TwoSided = true;
-		Emissive->Material = Material;
-		Material->GetExpressionCollection().AddExpression(Emissive);
-		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
+		UMaterialInterface* Base = SpikeMat(Path);
+		if (!Base)
 		{
-			EditorData->EmissiveColor.Connect(0, Emissive);
+			return nullptr;
 		}
-		Material->UpdateCachedExpressionData();
-		Material->ForceRecompileForRendering();
-	}
-
-	UMaterial* MakeUnlitColor(UObject* Outer, const FName Name, const FLinearColor Color)
-	{
-		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
-		UMaterialExpressionConstant3Vector* Constant = NewObject<UMaterialExpressionConstant3Vector>(Material);
-		Constant->Constant = Color;
-		FinishLitEmissive(Material, Constant);
-		return Material;
-	}
-
-	UMaterial* MakeUnlitVertexColor(UObject* Outer, const FName Name)
-	{
-		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
-		UMaterialExpressionVertexColor* VertexColor = NewObject<UMaterialExpressionVertexColor>(Material);
-		FinishLitEmissive(Material, VertexColor);
-		return Material;
-	}
-
-	/* Quake draws the view weapon with glDepthRange(0, 0.3) so nearby walls do
-	   not hide it. This unlit picture uses a translucent pass that skips the
-	   depth test, which keeps the gun in front of the world and under the HUD. */
-	UMaterial* MakeViewWeaponMaterial(UObject* Outer, const FName Name, const FLinearColor Color)
-	{
-		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
-		UMaterialExpressionConstant3Vector* Constant = NewObject<UMaterialExpressionConstant3Vector>(Material);
-		UMaterialExpressionConstant* Opacity = NewObject<UMaterialExpressionConstant>(Material);
-		Constant->Constant = Color;
-		Opacity->R = 1.f;
-		Material->MaterialDomain = MD_Surface;
-		Material->BlendMode = BLEND_Translucent;
-		Material->SetShadingModel(MSM_Unlit);
-		Material->TwoSided = true;
-		Material->bDisableDepthTest = true;
-		Constant->Material = Material;
-		Opacity->Material = Material;
-		Material->GetExpressionCollection().AddExpression(Constant);
-		Material->GetExpressionCollection().AddExpression(Opacity);
-		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
+		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Base, Outer);
+		if (Mid)
 		{
-			EditorData->EmissiveColor.Connect(0, Constant);
-			EditorData->Opacity.Connect(0, Opacity);
+			Mid->SetVectorParameterValue(TEXT("Color"), Color);
 		}
-		Material->UpdateCachedExpressionData();
-		Material->ForceRecompileForRendering();
-		return Material;
+		return Mid;
+	}
+
+	UMaterialInstanceDynamic* SpikeTex(UObject* Outer, const TCHAR* Path, UTexture* Tex)
+	{
+		UMaterialInterface* Base = SpikeMat(Path);
+		if (!Base || !Tex)
+		{
+			return nullptr;
+		}
+		UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Base, Outer);
+		if (Mid)
+		{
+			Mid->SetTextureParameterValue(TEXT("Albedo"), Tex);
+		}
+		return Mid;
 	}
 
 	UTexture2D* MakeModelTexture(UObject* Outer, int32 W, int32 H, const uint8* Rgba)
@@ -190,201 +136,12 @@ namespace
 		return Tex;
 	}
 
-	/* World sarge and dropped guns stay readable in the hall, and the fill still tints them. */
-	UMaterial* MakeSkinMaterial(UObject* Outer, const FName Name, UTexture* Tex)
-	{
-		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
-		UMaterialExpressionTextureSample* Sample = NewObject<UMaterialExpressionTextureSample>(Material);
-		UMaterialExpressionConstant* Scale = NewObject<UMaterialExpressionConstant>(Material);
-		UMaterialExpressionMultiply* Emissive = NewObject<UMaterialExpressionMultiply>(Material);
-		UMaterialExpressionConstant* Rough = NewObject<UMaterialExpressionConstant>(Material);
-		UMaterialExpressionConstant* Spec = NewObject<UMaterialExpressionConstant>(Material);
-		Sample->Texture = Tex;
-		Sample->SamplerType = SAMPLERTYPE_Color;
-		Scale->R = 0.55f;
-		Rough->R = 1.f;
-		Spec->R = 0.f;
-		Sample->Material = Material;
-		Scale->Material = Material;
-		Emissive->Material = Material;
-		Rough->Material = Material;
-		Spec->Material = Material;
-		Material->GetExpressionCollection().AddExpression(Sample);
-		Material->GetExpressionCollection().AddExpression(Scale);
-		Material->GetExpressionCollection().AddExpression(Emissive);
-		Material->GetExpressionCollection().AddExpression(Rough);
-		Material->GetExpressionCollection().AddExpression(Spec);
-		Emissive->A.Connect(0, Sample);
-		Emissive->B.Connect(0, Scale);
-		Material->MaterialDomain = MD_Surface;
-		Material->BlendMode = BLEND_Opaque;
-		Material->SetShadingModel(MSM_DefaultLit);
-		Material->TwoSided = true;
-		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
-		{
-			EditorData->BaseColor.Connect(0, Sample);
-			EditorData->EmissiveColor.Connect(0, Emissive);
-			EditorData->Roughness.Connect(0, Rough);
-			EditorData->Specular.Connect(0, Spec);
-		}
-		Material->UpdateCachedExpressionData();
-		Material->ForceRecompileForRendering();
-		return Material;
-	}
-
-	/* Depth test stays on so inner faces of the view gun do not paint over the skin. */
-	UMaterial* MakeTexturedViewMaterial(UObject* Outer, const FName Name, UTexture* Tex)
-	{
-		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
-		UMaterialExpressionTextureSample* Sample = NewObject<UMaterialExpressionTextureSample>(Material);
-		Sample->Texture = Tex;
-		Sample->SamplerType = SAMPLERTYPE_Color;
-		Sample->Material = Material;
-		Material->GetExpressionCollection().AddExpression(Sample);
-		Material->MaterialDomain = MD_Surface;
-		Material->BlendMode = BLEND_Opaque;
-		Material->SetShadingModel(MSM_Unlit);
-		Material->TwoSided = true;
-		Material->bDisableDepthTest = false;
-		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
-		{
-			EditorData->EmissiveColor.Connect(0, Sample);
-		}
-		Material->UpdateCachedExpressionData();
-		Material->ForceRecompileForRendering();
-		return Material;
-	}
-
-	/* Muzzle flashes and impact models are blendfunc add. Black texels drop out,
-	   which is what keeps the spark from covering the gun as a solid card. */
-	UMaterial* MakeAddTextureMaterial(UObject* Outer, const FName Name, UTexture* Tex, bool bLinear)
-	{
-		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
-		UMaterialExpressionTextureSample* Sample = NewObject<UMaterialExpressionTextureSample>(Material);
-		Sample->Texture = Tex;
-		/* Effect images are stored linear. A Color sampler refuses to compile on them. */
-		Sample->SamplerType = bLinear ? SAMPLERTYPE_LinearColor : SAMPLERTYPE_Color;
-		Sample->Material = Material;
-		Material->GetExpressionCollection().AddExpression(Sample);
-		Material->MaterialDomain = MD_Surface;
-		Material->BlendMode = BLEND_Additive;
-		Material->SetShadingModel(MSM_Unlit);
-		Material->TwoSided = true;
-		Material->bDisableDepthTest = false;
-		/* Model flames are jpegs. The dim skirt is a disc much wider than the
-		   rocket, so the glow sits off the body. Keep the hot core. */
-		UMaterialExpressionCustom* Core = nullptr;
-		if (!bLinear)
-		{
-			Core = NewObject<UMaterialExpressionCustom>(Material);
-			Core->Description = TEXT("flame core");
-			Core->OutputType = CMOT_Float3;
-			Core->Code = TEXT("float3 c = Tex;\nfloat m = max(c.r, max(c.g, c.b));\nfloat k = smoothstep(0.25, 0.55, m);\nreturn c * k;\n");
-			FCustomInput& In = Core->Inputs.AddDefaulted_GetRef();
-			In.InputName = TEXT("Tex");
-			Core->Material = Material;
-			Material->GetExpressionCollection().AddExpression(Core);
-			In.Input.Connect(0, Sample);
-		}
-		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
-		{
-			if (Core)
-			{
-				EditorData->EmissiveColor.Connect(0, Core);
-			}
-			else
-			{
-				EditorData->EmissiveColor.Connect(0, Sample);
-			}
-		}
-		Material->UpdateCachedExpressionData();
-		Material->ForceRecompileForRendering();
-		return Material;
-	}
-
-	/* A puff keeps its vertex color and gains the shader image.
-	   Smoke and blood store their shape in texture alpha. Vertex alpha fades them. */
-	UMaterial* MakeFxTextureMaterial(UObject* Outer, const FName Name, UTexture* Tex, EBlendMode Mode)
-	{
-		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
-		UMaterialExpressionTextureSample* Sample = NewObject<UMaterialExpressionTextureSample>(Material);
-		UMaterialExpressionVertexColor* VertexColor = NewObject<UMaterialExpressionVertexColor>(Material);
-		UMaterialExpressionMultiply* Tint = NewObject<UMaterialExpressionMultiply>(Material);
-		UMaterialExpressionComponentMask* TintRgb = NewObject<UMaterialExpressionComponentMask>(Material);
-		UMaterialExpressionMultiply* Emissive = NewObject<UMaterialExpressionMultiply>(Material);
-		Sample->Texture = Tex;
-		Sample->SamplerType = SAMPLERTYPE_LinearColor;
-		Sample->Material = Material;
-		VertexColor->Material = Material;
-		Tint->Material = Material;
-		TintRgb->Material = Material;
-		Emissive->Material = Material;
-		Material->GetExpressionCollection().AddExpression(Sample);
-		Material->GetExpressionCollection().AddExpression(VertexColor);
-		Material->GetExpressionCollection().AddExpression(Tint);
-		Material->GetExpressionCollection().AddExpression(TintRgb);
-		Material->GetExpressionCollection().AddExpression(Emissive);
-		Tint->A.Connect(0, Sample);
-		Tint->B.Connect(0, VertexColor);
-		TintRgb->Input.Connect(0, Tint);
-		TintRgb->R = true;
-		TintRgb->G = true;
-		TintRgb->B = true;
-		TintRgb->A = false;
-		/* Output 4 is the alpha scalar. Masking alpha out of the RGB plug does not compile. */
-		Emissive->A.Connect(0, TintRgb);
-		Emissive->B.Connect(4, VertexColor);
-		Material->MaterialDomain = MD_Surface;
-		Material->BlendMode = Mode;
-		Material->SetShadingModel(MSM_Unlit);
-		Material->TwoSided = true;
-		Material->bDisableDepthTest = false;
-		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
-		{
-			EditorData->EmissiveColor.Connect(0, Emissive);
-			if (Mode == BLEND_Translucent)
-			{
-				UMaterialExpressionMultiply* Opacity = NewObject<UMaterialExpressionMultiply>(Material);
-				Opacity->Material = Material;
-				Material->GetExpressionCollection().AddExpression(Opacity);
-				Opacity->A.Connect(4, Sample);
-				Opacity->B.Connect(4, VertexColor);
-				EditorData->Opacity.Connect(0, Opacity);
-			}
-		}
-		Material->UpdateCachedExpressionData();
-		Material->ForceRecompileForRendering();
-		return Material;
-	}
 
 	bool IsSparkModel(const FString& Name)
 	{
 		return Name.Contains(TEXT("_flash")) || Name.Contains(TEXT("weaphits/"));
 	}
 
-	/* Rails, bolts, and puffs are unlit. Additive kinds add, smoke and blood blend. */
-	UMaterial* MakeFxMaterial(UObject* Outer, const FName Name, const EBlendMode Mode)
-	{
-		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
-		UMaterialExpressionVertexColor* VertexColor = NewObject<UMaterialExpressionVertexColor>(Material);
-		Material->MaterialDomain = MD_Surface;
-		Material->BlendMode = Mode;
-		Material->SetShadingModel(MSM_Unlit);
-		Material->TwoSided = true;
-		VertexColor->Material = Material;
-		Material->GetExpressionCollection().AddExpression(VertexColor);
-		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
-		{
-			EditorData->EmissiveColor.Connect(0, VertexColor);
-			if (Mode == BLEND_Translucent)
-			{
-				EditorData->Opacity.Connect(4, VertexColor);
-			}
-		}
-		Material->UpdateCachedExpressionData();
-		Material->ForceRecompileForRendering();
-		return Material;
-	}
 
 	FLinearColor FxColor(int32 Kind, uint8 R, uint8 G, uint8 B, uint8 A)
 	{
@@ -565,12 +322,12 @@ void ASpikeReceiver::BeginPlay()
 	   base color is what dynamic lights add on top of that. */
 	/* Vertex color, not one flat gray. Same-color walls hide every edge, so the
 	   world tint follows the face normal and the room shape stays readable. */
-	WorldMaterial = MakeUnlitVertexColor(this, TEXT("SpikeWorld"));
-	DoorMaterial = MakeUnlitColor(this, TEXT("SpikeDoor"), FLinearColor(0.88f, 0.25f, 0.25f));
-	PlayerMaterial = MakeUnlitColor(this, TEXT("SpikePlayer"), FLinearColor(0.19f, 0.75f, 0.38f));
-	ViewWeaponMaterial = MakeViewWeaponMaterial(this, TEXT("SpikeViewWeapon"), FLinearColor(0.72f, 0.62f, 0.42f));
-	FxAddMaterial = MakeFxMaterial(this, TEXT("SpikeFxAdd"), BLEND_Additive);
-	FxBlendMaterial = MakeFxMaterial(this, TEXT("SpikeFxBlend"), BLEND_Translucent);
+	WorldMaterial = SpikeMat(TEXT("/Game/Spike/M_LitVertex.M_LitVertex"));
+	DoorMaterial = SpikeColor(this, TEXT("/Game/Spike/M_LitColor.M_LitColor"), FLinearColor(0.88f, 0.25f, 0.25f));
+	PlayerMaterial = SpikeColor(this, TEXT("/Game/Spike/M_LitColor.M_LitColor"), FLinearColor(0.19f, 0.75f, 0.38f));
+	ViewWeaponMaterial = SpikeColor(this, TEXT("/Game/Spike/M_ViewFlat.M_ViewFlat"), FLinearColor(0.72f, 0.62f, 0.42f));
+	FxAddMaterial = SpikeMat(TEXT("/Game/Spike/M_FxAdd.M_FxAdd"));
+	FxBlendMaterial = SpikeMat(TEXT("/Game/Spike/M_FxBlend.M_FxBlend"));
 	SpriteNiagara = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Niagara/DefaultAssets/Templates/Systems/MinimalLightweight.MinimalLightweight"));
 	if (SpriteNiagara)
 	{
@@ -755,7 +512,7 @@ UMaterialInterface* ASpikeReceiver::AddMaterialFor(int32 Handle)
 	{
 		return AddByImage[Handle];
 	}
-	UMaterial* Material = MakeAddTextureMaterial(this, MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikeAdd")), Images[Handle], true);
+	UMaterialInstanceDynamic* Material = SpikeTex(this, TEXT("/Game/Spike/M_AddLinear.M_AddLinear"), Images[Handle]);
 	ModelMaterials.Add(Material);
 	AddByImage[Handle] = Material;
 	return Material;
@@ -776,11 +533,10 @@ UMaterialInterface* ASpikeReceiver::FxMaterialFor(int32 Handle, bool bBlend)
 	{
 		return Cache[Handle];
 	}
-	UMaterial* Material = MakeFxTextureMaterial(
+	UMaterialInstanceDynamic* Material = SpikeTex(
 		this,
-		MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikeFxTex")),
-		Images[Handle],
-		bBlend ? BLEND_Translucent : BLEND_Additive);
+		bBlend ? TEXT("/Game/Spike/M_FxTexBlend.M_FxTexBlend") : TEXT("/Game/Spike/M_FxTexAdd.M_FxTexAdd"),
+		Images[Handle]);
 	ModelMaterials.Add(Material);
 	Cache[Handle] = Material;
 	return Material;
@@ -876,9 +632,9 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 		if (Tex)
 		{
 			ModelTextures.Add(Tex);
-			UMaterial* Skin = MakeSkinMaterial(this, MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikeSkin")), Tex);
-			UMaterial* View = MakeTexturedViewMaterial(this, MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikeViewSkin")), Tex);
-			UMaterial* Add = MakeAddTextureMaterial(this, MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikeAdd")), Tex, false);
+			UMaterialInstanceDynamic* Skin = SpikeTex(this, TEXT("/Game/Spike/M_Skin.M_Skin"), Tex);
+			UMaterialInstanceDynamic* View = SpikeTex(this, TEXT("/Game/Spike/M_ViewSkin.M_ViewSkin"), Tex);
+			UMaterialInstanceDynamic* Add = SpikeTex(this, TEXT("/Game/Spike/M_AddFlame.M_AddFlame"), Tex);
 			ModelMaterials.Add(Skin);
 			ModelMaterials.Add(View);
 			ModelMaterials.Add(Add);
@@ -897,9 +653,9 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 			if (Tex)
 			{
 				ModelTextures.Add(Tex);
-				UMaterial* Mat = Part.bAdditive
-					? MakeAddTextureMaterial(this, MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikePartAdd")), Tex, false)
-					: MakeSkinMaterial(this, MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikePartSkin")), Tex);
+				UMaterialInstanceDynamic* Mat = Part.bAdditive
+					? SpikeTex(this, TEXT("/Game/Spike/M_AddFlame.M_AddFlame"), Tex)
+					: SpikeTex(this, TEXT("/Game/Spike/M_Skin.M_Skin"), Tex);
 				ModelMaterials.Add(Mat);
 				Part.Material = Mat;
 				if (Part.bAdditive)
@@ -908,7 +664,7 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 				}
 				else
 				{
-					UMaterial* View = MakeTexturedViewMaterial(this, MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikePartView")), Tex);
+					UMaterialInstanceDynamic* View = SpikeTex(this, TEXT("/Game/Spike/M_ViewSkin.M_ViewSkin"), Tex);
 					ModelMaterials.Add(View);
 					Part.ViewMaterial = View;
 				}

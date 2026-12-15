@@ -1,6 +1,6 @@
 # Graphics rebuild
 
-The analysis and the phase plan are in `rebuild.md`. This file is how to set up the machine, and what each phase has actually produced.
+The analysis and the phase plan are in `rebuild.md`. Install and run the picture from [README.md](README.md#unreal-picture). This file is the phase log for the machine that checked each step.
 
 ioquake3 stays the simulation. The picture is a separate process. Do not put Unreal headers in the GPL tree.
 
@@ -87,6 +87,8 @@ cmake --build build-spike --target ue_spike_view renderer_unreal ioquake3
 `ue_spike_view --selftest <bsp>` checks the world, and checks door motion when the map has an inline model. Extract `maps/q3dm1.bsp` or `maps/q3dm2.bsp` from `pak0.pk3`. The selftest returns 0 after printing `selftest ok`.
 
 ### Run
+
+To play, follow [README.md](README.md#unreal-picture). The commands below start the C checker, `ue_spike_view`, which shares the picture's port. Leave that checker closed while the Unreal window is open.
 
 Give the game its own home directory so it does not write `baseq3` into your user profile. Leave that directory without a `q3config.cfg` so the test uses `default.cfg` from `pak0` (WASD, mouse look, stock binds). A copied config overrides those binds. `+set cl_renderer unreal` still selects the picture.
 

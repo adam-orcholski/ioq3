@@ -67,6 +67,92 @@ what project they're looking at so you get credit for your work.
 Feel free to make a thread on our forums to let people know about
 your project. We're looking forward to hearing about it.
 
+## Unreal picture
+
+This branch keeps [ioquake3](https://github.com/ioquake/ioq3) as the game. A second program, `misc/ue_spike/Ioq3Spike`, draws the view in Unreal Engine 5.9. ioquake3 still runs the match. The picture is Windows only. The phase notes are in `rebuild.md` and `rebuild_readme.md`.
+
+You need a legal copy of Quake III Arena. The pk3 files are not in this repo. Maps you import into Unreal are retail data. Leave them out of git. `Content/Porter` is already ignored.
+
+### Install
+
+1. Install [Quake III Arena](https://ioquake3.org/buy). Remember the folder that contains `baseq3\pak0.pk3`. Below, that folder is `Q3`. A Steam copy is often `D:\SteamLibrary\steamapps\common\Quake 3 Arena`.
+2. Install [Visual Studio Community](https://visualstudio.microsoft.com/vs/community/), 2022 17.14 or newer, or Visual Studio 2026. Select **Game development with C++**. That brings the MSVC toolset Unreal expects (minimum 14.38, recommended 14.50), a Windows 11 SDK (minimum 10.0.22621), and the .NET runtime Unreal Build Tool uses. Leave the Visual Studio "Unreal Engine installer" checkbox off when the Epic Games Launcher is already installed. That checkbox is an old launcher package, and it fails while the launcher is running.
+3. Install [Unreal Engine 5.9](https://www.unrealengine.com/) from the Epic Games Launcher. The Windows editor target is enough. Leave Android, iOS, consoles, and engine source unchecked. No marketplace packs or starter content. The launcher should record the engine root under `HKEY_CURRENT_USER\SOFTWARE\Epic Games\Unreal Engine\Builds` as the value `5.9`.
+4. Install [CMake](https://cmake.org/cmake/download) 3.25 or newer, and [Ninja](https://github.com/ninja-build/ninja/releases). `ninja` must be on `PATH`. Visual Studio also ships a copy under `Common\IDE\CommonExtensions\Microsoft\CMake\Ninja`.
+
+### Build the game
+
+Open **x64 Native Tools Command Prompt** and run this from the repo root. The build copies `SDL2.dll` next to `ioquake3.exe`.
+
+```
+cmake -S . -B build-spike -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SERVER=OFF -DBUILD_GAME_QVMS=OFF -DBUILD_GAME_LIBRARIES=OFF -DUSE_OPENAL=OFF -DUSE_HTTP=OFF -DUSE_CODEC_VORBIS=OFF -DUSE_CODEC_OPUS=OFF -DUSE_VOIP=OFF -DUSE_MUMBLE=OFF -DBUILD_RENDERER_GL1=OFF -DBUILD_RENDERER_GL2=OFF
+cmake --build build-spike --target ioquake3 renderer_unreal ue_porter
+```
+
+Quit ioquake3 before you build again. A running game locks `renderer_unreal.dll`.
+
+### Build the picture
+
+Close Unreal Editor and ioquake3, then build the editor module. `UE` is the engine root, the folder that contains `Engine`.
+
+```
+"%UE%\Engine\Build\BatchFiles\Build.bat" Ioq3SpikeEditor Win64 Development "-Project=%CD%\misc\ue_spike\Ioq3Spike\Ioq3Spike.uproject" -WaitMutex
+```
+
+The first build compiles the engine tools it needs and takes a while. Later builds are the `Ioq3Spike` module.
+
+### Import one map
+
+The repo has no textured levels. Until you import a map, the picture draws a flat colored mesh. This writes retail geometry under your temp folder and into `misc\ue_spike\Ioq3Spike\Content\Porter`. Do not commit either.
+
+Close Unreal Editor first. A commandlet cannot open the project while the editor has it.
+
+```
+build-spike\Release\ue_porter.exe export "%Q3%\baseq3\pak0.pk3" maps/q3dm1.bsp "%TEMP%\ioq3-spike\porter"
+set IOQ3_PORTER_GLTF=%TEMP%\ioq3-spike\porter\q3dm1.gltf
+"%UE%\Engine\Binaries\Win64\UnrealEditor-Cmd.exe" "%CD%\misc\ue_spike\Ioq3Spike\Ioq3Spike.uproject" -ExecutePythonScript="%CD%\misc\ue_porter\import_gltf.py" -stdout -FullStdOutLogOutput -unattended -nosplash -DDC-ForceMemoryCache
+```
+
+In PowerShell, `%TEMP%` and `%Q3%` are not expanded. Use `$env:TEMP`, and set `IOQ3_PORTER_GLTF` with `$env:IOQ3_PORTER_GLTF = ...` before the commandlet. Do not pass `-NullRHI`. Nanite has to build.
+
+When it works, `%TEMP%\ioq3-spike\porter\q3dm1.import.txt` starts with `IMPORT q3dm1`. A failure prints `IMPORT FAIL` in `misc\ue_spike\Ioq3Spike\Saved\Logs\Ioq3Spike.log`. Repeat the export and the import with `maps/q3dm2.bsp` for the other checked map. A map you have not imported stays on the colored mesh.
+
+If the commandlet adds an `AndroidFileServerRuntimeSettings` section to `misc\ue_spike\Ioq3Spike\Config\DefaultEngine.ini`, delete that whole section before you commit. It contains a generated token.
+
+### Play
+
+Use a separate home directory so this run does not change the config in your Quake install. Leave that home without a `q3config.cfg` on the first start. The game then uses the stock binds from `pak0`: WASD and mouse look.
+
+```
+build-spike\Release\ioquake3.exe +set fs_basepath "%Q3%" +set fs_homepath "%TEMP%\ioq3-spike\home-default" +set cl_renderer unreal +set sv_pure 0 +set s_initsound 0 +set r_fullscreen 0 +set developer 1 +set logfile 2 +devmap q3dm1
+```
+
+`fs_basepath` is the folder that contains `baseq3`, not `baseq3` itself. Run this exe from `build-spike\Release`. It finds `Ioq3Spike.uproject` two folders above itself. Start ioquake3 only. It opens the Unreal window, hides its own window, and connects to `127.0.0.1:27971`. Click the Unreal window and play there. This build leaves sound off.
+
+The client log should contain `unreal picture launched`. After the level streams in, `Ioq3Spike.log` contains `porter level q3dm1 shown`. The log paths are `%TEMP%\ioq3-spike\home-default\baseq3\qconsole.log` and `misc\ue_spike\Ioq3Spike\Saved\Logs\Ioq3Spike.log`.
+
+If the picture does not open, the engine was not in the `5.9` registry value and not at `D:\Unreal Engine\UE_5.9`. Set the two cvars to full paths and start again:
+
+```
++set ue_editor "%UE%\Engine\Binaries\Win64\UnrealEditor.exe" +set ue_project "%CD%\misc\ue_spike\Ioq3Spike\Ioq3Spike.uproject"
+```
+
+Closing the Unreal window ends the picture and leaves it closed. Quit ioquake3 from its console (`quit`) or stop that process. If a crash left `ioq3.pid` in the home `baseq3` folder, the next start asks about a safe video mode. Choose No, or delete that pid file while the game is not running.
+
+`ue_spike_view` is a software checker on the same port. Leave it closed while you play.
+
+### Packaged picture
+
+A player does not need Unreal or Visual Studio. Package the game target, then put `Ioq3Spike.exe` and the staged engine files next to `ioquake3.exe`, `renderer_unreal.dll`, and `SDL2.dll`. ioquake3 starts that exe. Point `fs_basepath` at the Steam folder that contains `baseq3`. The pk3s stay in Steam.
+
+Close the editor first. `UE` is the engine root.
+
+```
+"%UE%\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun -project="%CD%\misc\ue_spike\Ioq3Spike\Ioq3Spike.uproject" -noP4 -platform=Win64 -clientconfig=Development -build -cook -stage -pak -archive -archivedirectory="%CD%\build-spike\picture"
+```
+
+The staged exe is `build-spike\picture\Windows\Ioq3Spike.exe`. Materials live in `Content/Spike` and are created with `misc/ue_porter/make_spike_materials.py` through `UnrealEditor-Cmd -ExecutePythonScript`. Imported maps under `Content/Porter` are retail data and are not part of this package. A map that was not imported stays the colored mesh.
+
 
 # Thank You:
 ---

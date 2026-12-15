@@ -345,6 +345,33 @@ static void UE_TrimSlash( wchar_t *path ) {
 	}
 }
 
+static int UE_IsEditorExe( const wchar_t *path ) {
+	const wchar_t *base = wcsrchr( path, L'\\' );
+	base = base ? base + 1 : path;
+	return wcsstr( base, L"UnrealEditor" ) != NULL;
+}
+
+static int UE_FindBesideGame( wchar_t *dst, int dstChars, const wchar_t *rel ) {
+	wchar_t exe[1024];
+	wchar_t joined[1024];
+	wchar_t *slash;
+
+	if ( !GetModuleFileNameW( NULL, exe, ARRAY_LEN( exe ) ) ) {
+		return 0;
+	}
+	slash = wcsrchr( exe, L'\\' );
+	if ( !slash ) {
+		return 0;
+	}
+	*slash = 0;
+	_snwprintf( joined, ARRAY_LEN( joined ), L"%s\\%s", exe, rel );
+	joined[ARRAY_LEN( joined ) - 1] = 0;
+	if ( !GetFullPathNameW( joined, dstChars, dst, NULL ) ) {
+		return 0;
+	}
+	return UE_FileExists( dst );
+}
+
 static int UE_FindEditor( wchar_t *dst, int dstChars ) {
 	HKEY key = NULL;
 	wchar_t root[1024];
@@ -418,24 +445,67 @@ static void UE_LaunchPicture( void ) {
 		ri.Printf( PRINT_ALL, "unreal picture spawn is off (ue_spawn 0)\n" );
 		return;
 	}
-	if ( !UE_FindEditor( editor, ARRAY_LEN( editor ) ) || !UE_FindProject( project, ARRAY_LEN( project ) ) ) {
-		ri.Printf( PRINT_ALL, "unreal picture was not launched. Set ue_editor and ue_project.\n" );
-		return;
+	/* ue_editor wins. An Ioq3Spike.exe next to ioquake3.exe is the alpha
+	   zip. Otherwise the installed editor. The cooked tree under
+	   build-spike\picture is only used when neither of those exists. */
+	{
+		int found = 0;
+		editor[0] = 0;
+		if ( ue_editorCvar && ue_editorCvar->string[0] && UE_ToWide( ue_editorCvar->string, editor, ARRAY_LEN( editor ) ) && UE_FileExists( editor ) ) {
+			found = 1;
+		}
+		if ( !found ) {
+			found = UE_FindBesideGame( editor, ARRAY_LEN( editor ), L"Ioq3Spike.exe" );
+		}
+		if ( !found ) {
+			found = UE_FindEditor( editor, ARRAY_LEN( editor ) );
+		}
+		if ( !found ) {
+			found = UE_FindBesideGame( editor, ARRAY_LEN( editor ), L"..\\picture\\Windows\\Ioq3Spike.exe" );
+		}
+		if ( !found ) {
+			ri.Printf( PRINT_ALL, "unreal picture was not launched. Set ue_editor.\n" );
+			return;
+		}
 	}
-	/* Python is for the importer commandlet, not this window. The built-in
-	   game-feature plugins are skipped in DefaultEngine.ini. */
-	_snwprintf( cmd, ARRAY_LEN( cmd ), L"\"%s\" \"%s\" -game -log -windowed -ResX=1280 -ResY=720 -nosplash -NoVerifyGC -DisablePlugins=PythonScriptPlugin", editor, project );
+	if ( UE_IsEditorExe( editor ) ) {
+		if ( !UE_FindProject( project, ARRAY_LEN( project ) ) ) {
+			ri.Printf( PRINT_ALL, "unreal picture was not launched. Set ue_project.\n" );
+			return;
+		}
+		/* Python is for the importer commandlet, not this window. */
+		_snwprintf( cmd, ARRAY_LEN( cmd ), L"\"%s\" \"%s\" -game -log -windowed -ResX=1280 -ResY=720 -nosplash -NoVerifyGC -DisablePlugins=PythonScriptPlugin", editor, project );
+	} else {
+		project[0] = 0;
+		_snwprintf( cmd, ARRAY_LEN( cmd ), L"\"%s\" -log -windowed -ResX=1280 -ResY=720", editor );
+	}
 	cmd[ARRAY_LEN( cmd ) - 1] = 0;
 	memset( &si, 0, sizeof( si ) );
 	si.cb = sizeof( si );
 	memset( &pi, 0, sizeof( pi ) );
-	if ( !CreateProcessW( editor, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi ) ) {
-		ri.Printf( PRINT_ALL, "unreal picture launch failed (%lu)\n", GetLastError() );
-		return;
+	/* A packaged game looks for its content next to the exe. The editor
+	   does not, and ioquake3's own directory must stay the working directory. */
+	{
+		wchar_t work[1024];
+		const wchar_t *dir = NULL;
+		if ( !UE_IsEditorExe( editor ) ) {
+			const wchar_t *slash;
+			_snwprintf( work, ARRAY_LEN( work ), L"%s", editor );
+			work[ARRAY_LEN( work ) - 1] = 0;
+			slash = wcsrchr( work, L'\\' );
+			if ( slash ) {
+				work[slash - work] = 0;
+				dir = work;
+			}
+		}
+		if ( !CreateProcessW( editor, cmd, NULL, NULL, FALSE, 0, NULL, dir, &si, &pi ) ) {
+			ri.Printf( PRINT_ALL, "unreal picture launch failed (%lu)\n", GetLastError() );
+			return;
+		}
 	}
 	CloseHandle( pi.hThread );
 	ue_pictureProcess = pi.hProcess;
-	WideCharToMultiByte( CP_ACP, 0, project, -1, narrow, sizeof( narrow ), NULL, NULL );
+	WideCharToMultiByte( CP_ACP, 0, editor, -1, narrow, sizeof( narrow ), NULL, NULL );
 	ri.Printf( PRINT_ALL, "unreal picture launched: %s\n", narrow );
 }
 
