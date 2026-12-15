@@ -106,6 +106,10 @@ typedef struct ueMesh_s {
 	int		albedoW;
 	int		albedoH;
 	unsigned char	*albedo;
+	/* BSP lightmap chart, one entry per vertex. Not packed into the mesh
+	   packet. Page < 0 means the surface has no lightmap. */
+	float		*lightSt;
+	int		*lightPage;
 	/* 0 keeps the single albedo. A projectile with a separate flame uses parts. */
 	int		numParts;
 	ueMeshPart_t	parts[UE_MAX_PARTS];

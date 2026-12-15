@@ -203,7 +203,7 @@ When the `.map` does not exist, the porter reads the BSP draw surfaces. q3map2 c
 
 `misc_model` entities are compile-time. q3map bakes statues, skulls, torches, and similar props into the BSP. The picture of a stock map draws those BSP sections. A later phase can hide those triangles and place a new mesh at the entity origin. See Phase 7.
 
-Discard lightmaps for the Lumen build. An optional second import can bake the BSP lightmap into vertex color for a side-by-side check against OpenGL 2.
+The porter reads the BSP lightmap pages and the picture multiplies them onto opaque surfaces. Lumen stays off. Vertex color is not the stand-in for that luxel grid. The shift, the atlas, and the saved fill numbers are in [UE_REBUILD_IMPL.md](UE_REBUILD_IMPL.md).
 
 Area masks and PVS can be ignored for culling. These maps are small by UE standards. Closed doors still have to hide the next room. That works when the door mesh fills the same hole as the BSP door. The test is visual: stand at a shut door and confirm the room beyond is not visible through a crack that Quake would have covered with an areaportal.
 
@@ -276,7 +276,7 @@ Phase 7 paints structural surfaces from scratch. Those materials are inspired by
 
 ## Lights
 
-Lumen replaces the lightmap and the light grid for the shipping look. Models pick up bounce and sky from the scene instead of a grid sample. That is the visible upgrade. The phase 3 exit is a glance match lit by Lumen. That exit is still open. Lumen stays off, and the color match stays held, until that hold is lifted. Do not retune lights to force the exit.
+Opaque world color comes from the BSP lightmap, multiplied by the OpenGL 2 overbright bit. Lumen stays off. Models do not sample the BSP light grid. The phase 3 exit is a glance match, and that exit is still open until a paired still matches. Do not turn Lumen on, and do not retune the saved fills, to force it. While `M_Q3Lightmap` is on the mesh the picture turns those fills off. The numbers stay in the level for a map that has no lightmap.
 
 Dynamic lights stay, because muzzle flashes, rockets, and BFG trails are gameplay communication. Map the Quake radius straight through the unit scale. Quake lights are unshadowed and additive. A Lumen point light with shadows and bounce is a different object. Start with unshadowed movable lights at the Quake radius so rocket lights do not turn a corridor into a new lighting design. Art can enable shadows per map after the match against the old renderer is done. Map lamps stay unshadowed. Shadow work, when it happens, uses a fill that is already in the picture, and it must not change that fill's intensity.
 
@@ -432,7 +432,7 @@ The launch checks are in [UE_REBUILD_IMPL.md](UE_REBUILD_IMPL.md).
 
 **UE6.** Keep the applicator as "set transforms, set material parameters, draw quads." Avoid building rules in Blueprints or the Actor framework. Those go away in UE6. Rendering, Nanite, Lumen, Interchange, and Python are the parts worth depending on.
 
-**Color match held.** The glance exit asks for Lumen and a still that matches OpenGL 2. Forcing that by retuning lights, or by turning Lumen on while the ceiling is still wrong, would record a match the picture does not have. Leave both held.
+**Color match.** Opaque color is the BSP lightmap. The glance exit stays open until a still matches the OpenGL 2 frame. Lumen stays off. The saved fill numbers and the lightmap formula are in [UE_REBUILD_IMPL.md](UE_REBUILD_IMPL.md).
 
 ## Rights
 

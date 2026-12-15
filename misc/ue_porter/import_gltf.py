@@ -41,20 +41,125 @@ def apply_quake_blend(mesh, gltf_mesh, doc):
         iface = slots[index].get_editor_property("material_interface")
         if iface is None:
             fail(mesh.get_name() + " slot " + str(index) + " has no material")
-        if want in ("translucent", "additive"):
-            overrides = iface.get_editor_property("base_property_overrides")
-            overrides.set_editor_property("override_blend_mode", True)
-            overrides.set_editor_property("blend_mode", targets[want])
-            iface.set_editor_property("base_property_overrides", overrides)
-            unreal.MaterialEditingLibrary.update_material_instance(iface)
-            got = iface.get_editor_property("base_property_overrides").get_editor_property("blend_mode")
-            if got != targets[want]:
-                fail(mesh.get_name() + " slot " + str(index) + " blend is " + str(got))
-            if not unreal.EditorAssetLibrary.save_loaded_asset(iface):
-                fail("could not save blend on " + mesh.get_name())
+        # Interchange imports every alphaMode BLEND as translucent, including
+        # a lightmap multiply that the porter later calls opaque. Always write
+        # the family, so a corrected opaque slot does not stay see-through.
+        overrides = iface.get_editor_property("base_property_overrides")
+        overrides.set_editor_property("override_blend_mode", True)
+        overrides.set_editor_property("blend_mode", targets[want])
+        iface.set_editor_property("base_property_overrides", overrides)
+        unreal.MaterialEditingLibrary.update_material_instance(iface)
+        got = iface.get_editor_property("base_property_overrides").get_editor_property("blend_mode")
+        if got != targets[want]:
+            fail(mesh.get_name() + " slot " + str(index) + " blend is " + str(got))
+        if not unreal.EditorAssetLibrary.save_loaded_asset(iface):
+            fail("could not save blend on " + mesh.get_name())
     print("IMPORT blend {0} opaque {1} sky {2} translucent {3} additive {4}".format(
         mesh.get_name(), counts["opaque"], counts["sky"], counts["translucent"], counts["additive"]))
     return counts
+
+
+def lightmap_parent():
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import make_spike_materials
+    make_spike_materials.make_q3_lightmap()
+    parent = unreal.EditorAssetLibrary.load_asset("/Game/Spike/M_Q3Lightmap")
+    if parent is None:
+        fail("M_Q3Lightmap is missing")
+    return parent
+
+
+def albedo_texture(mat):
+    try:
+        values = mat.get_editor_property("texture_parameter_values")
+    except Exception:
+        values = []
+    for item in values:
+        try:
+            value = item.get_editor_property("parameter_value")
+        except Exception:
+            value = None
+        if value is None:
+            continue
+        if "lightmap" in value.get_name().lower():
+            continue
+        return value
+    return None
+
+
+def prepare_lightmap_texture(tex):
+    # The atlas is linear. sRGB would crush the dark luxels. No mips, so a
+    # chart on the page edge does not blend into the next page.
+    tex.set_editor_property("srgb", False)
+    tex.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_VECTOR_DISPLACEMENTMAP)
+    tex.set_editor_property("mip_gen_settings", unreal.TextureMipGenSettings.TMGS_NO_MIPMAPS)
+    tex.set_editor_property("address_x", unreal.TextureAddress.TA_CLAMP)
+    tex.set_editor_property("address_y", unreal.TextureAddress.TA_CLAMP)
+    if not unreal.EditorAssetLibrary.save_loaded_asset(tex):
+        fail("could not save the lightmap texture")
+    if bool(tex.get_editor_property("srgb")):
+        fail("lightmap texture stayed sRGB")
+
+
+def find_lightmap_texture(dest):
+    found = None
+    for path in unreal.EditorAssetLibrary.list_assets(dest, recursive=True, include_folder=False):
+        asset = unreal.EditorAssetLibrary.load_asset(path)
+        if isinstance(asset, unreal.Texture2D) and "lightmap" in asset.get_name().lower():
+            if found is not None:
+                fail("more than one lightmap texture in " + dest)
+            found = asset
+    return found
+
+
+def apply_lightmaps(mesh, gltf_mesh, doc, parent, light_tex):
+    # Opaque walls sample the atlas. Blends, additives, and the sky keep the
+    # glTF material. Dress still matches the slot name, and Albedo is the
+    # texture it hands to lava and the other replacements.
+    if light_tex is None:
+        return 0
+    slots = mesh.get_editor_property("static_materials")
+    wired = 0
+    for index, prim in enumerate(gltf_mesh.get("primitives", [])):
+        if "TEXCOORD_1" not in prim.get("attributes", {}):
+            continue
+        want = quake_blend_name(doc["materials"][prim["material"]])
+        if want != "opaque":
+            continue
+        iface = slots[index].get_editor_property("material_interface")
+        if iface is None:
+            fail(mesh.get_name() + " slot " + str(index) + " has no material")
+        albedo = albedo_texture(iface)
+        if albedo is None:
+            fail(mesh.get_name() + " slot " + str(index) + " has no albedo")
+        unreal.MaterialEditingLibrary.set_material_instance_parent(iface, parent)
+        if not unreal.MaterialEditingLibrary.set_material_instance_texture_parameter_value(iface, "Albedo", albedo):
+            fail(mesh.get_name() + " slot " + str(index) + " rejected Albedo")
+        if not unreal.MaterialEditingLibrary.set_material_instance_texture_parameter_value(iface, "Lightmap", light_tex):
+            fail(mesh.get_name() + " slot " + str(index) + " rejected Lightmap")
+        if not unreal.MaterialEditingLibrary.set_material_instance_scalar_parameter_value(iface, "LightScale", 2.0):
+            fail(mesh.get_name() + " slot " + str(index) + " rejected LightScale")
+        overrides = iface.get_editor_property("base_property_overrides")
+        overrides.set_editor_property("override_blend_mode", True)
+        overrides.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
+        iface.set_editor_property("base_property_overrides", overrides)
+        unreal.MaterialEditingLibrary.update_material_instance(iface)
+        scale = iface.get_scalar_parameter_value("LightScale")
+        if abs(float(scale) - 2.0) > 0.001:
+            fail(mesh.get_name() + " slot " + str(index) + " LightScale is " + str(scale))
+        if not unreal.EditorAssetLibrary.save_loaded_asset(iface):
+            fail("could not save lightmap on " + mesh.get_name())
+        wired += 1
+    if wired:
+        # GetNumUVChannels is on the editor subsystem. The mesh object does not
+        # expose it. Opaque lightmap slots need the atlas on TEXCOORD_1.
+        editor = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
+        channels = int(editor.get_num_uv_channels(mesh, 0))
+        if channels < 2:
+            fail(mesh.get_name() + " has " + str(channels) + " uv channels")
+    return wired
 
 
 def fail(text):
@@ -137,11 +242,29 @@ def clear_dest(dest):
         fail("could not clear " + dest)
 
 
+def clear_meshes(dest):
+    # A reimport keeps material slots from the mesh it replaces. Filter
+    # shaders moved between the opaque mesh and the blend mesh, so the old
+    # slot count no longer matches the glTF. Delete the meshes and leave the
+    # picture level, which is the sibling umap, in place.
+    doomed = []
+    for path in unreal.EditorAssetLibrary.list_assets(dest, recursive=True, include_folder=False):
+        asset = unreal.EditorAssetLibrary.load_asset(path)
+        if isinstance(asset, unreal.StaticMesh):
+            doomed.append(path)
+    for path in doomed:
+        if not unreal.EditorAssetLibrary.delete_asset(path):
+            fail("could not replace mesh " + path)
+
+
 def run_import(gltf, dest, clear=True):
-    # Mesh-only keeps the picture level. clear_dest would delete it when the
-    # destination is the map folder, and it would drop the saved lights.
+    # Mesh-only keeps the picture level. clear_dest removes the map folder.
+    # The umap is a sibling, but that folder also holds fog volumes the level
+    # still points at, so mesh-only deletes only the static meshes.
     if clear:
         clear_dest(dest)
+    else:
+        clear_meshes(dest)
     disable_import_nanite()
     task = unreal.AssetImportTask()
     task.filename = gltf
@@ -673,7 +796,15 @@ def main():
     editor = unreal.get_editor_subsystem(unreal.StaticMeshEditorSubsystem)
     if editor is None:
         fail("StaticMeshEditorSubsystem is missing")
+    light_tex = find_lightmap_texture(dest)
+    wants_light = any("lightmap" in (image.get("uri") or "").lower() for image in doc.get("images", []))
+    if wants_light and light_tex is None:
+        fail("glTF names a lightmap and the import has none")
+    if light_tex is not None:
+        prepare_lightmap_texture(light_tex)
+    light_parent = lightmap_parent() if light_tex is not None else None
     report = []
+    light_slots = 0
     for name in sorted(expected):
         mesh = found[name]
         blend = name.endswith("_blend") or name == "sky"
@@ -689,6 +820,7 @@ def main():
         if len(slots) != prims[name]:
             fail(name + " materials " + str(len(slots)) + " primitives " + str(prims[name]))
         blend_counts = apply_quake_blend(mesh, gltf_by_name[name], doc)
+        light_slots += apply_lightmaps(mesh, gltf_by_name[name], doc, light_parent, light_tex)
         # Enabling Nanite replaces LOD 0 with a few-thousand-triangle fallback.
         # That fallback is what the picture draws, and it pulls the compiled
         # statues apart. Leave Nanite off so LOD 0 stays the full BSP mesh.
@@ -709,6 +841,10 @@ def main():
             name, tris, 1 if enabled else 0, nanite_tris, prims[name],
             blend_counts["translucent"], blend_counts["additive"], blend_counts["sky"]))
     report.append("albedo images {0} materials {1}".format(texture_count, sum(prims.values())))
+    if light_tex is not None:
+        report.append("lightmap {0} slots {1} scale 2".format(light_tex.get_name(), light_slots))
+        if light_slots < 1:
+            fail("lightmap texture imported and no opaque slot uses it")
     if os.environ.get("IOQ3_PORTER_MESH_ONLY") == "1":
         report.append("mesh only, picture level left in place")
         write_report(gltf, stem, report)

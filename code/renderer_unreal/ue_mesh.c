@@ -23,16 +23,47 @@ static void UE_ClearMesh( ueMesh_t *mesh, const char *name ) {
 }
 
 static int UE_AddVert( ueMesh_t *mesh, const ueVertex_t *v ) {
-	if ( mesh->numVerts % 1024 == 0 ) {
-		int cap = mesh->numVerts + 1024;
+	int at = mesh->numVerts;
+	if ( at % 1024 == 0 ) {
+		int cap = at + 1024;
 		ueVertex_t *grown = (ueVertex_t *)realloc( mesh->verts, (size_t)cap * sizeof( ueVertex_t ) );
-		if ( !grown ) {
+		float *st = (float *)realloc( mesh->lightSt, (size_t)cap * 2 * sizeof( float ) );
+		int *page = (int *)realloc( mesh->lightPage, (size_t)cap * sizeof( int ) );
+		if ( !grown || !st || !page ) {
+			if ( grown ) {
+				mesh->verts = grown;
+			}
+			if ( st ) {
+				mesh->lightSt = st;
+			}
+			if ( page ) {
+				mesh->lightPage = page;
+			}
 			return 0;
 		}
 		mesh->verts = grown;
+		mesh->lightSt = st;
+		mesh->lightPage = page;
 	}
-	mesh->verts[mesh->numVerts++] = *v;
+	if ( !mesh->lightSt || !mesh->lightPage ) {
+		return 0;
+	}
+	mesh->lightPage[at] = -1;
+	mesh->lightSt[at * 2] = 0.0f;
+	mesh->lightSt[at * 2 + 1] = 0.0f;
+	mesh->verts[at] = *v;
+	mesh->numVerts = at + 1;
 	return 1;
+}
+
+static void UE_WriteLight( ueMesh_t *mesh, float s, float t, int page ) {
+	int at = mesh->numVerts - 1;
+	if ( at < 0 || !mesh->lightSt || !mesh->lightPage ) {
+		return;
+	}
+	mesh->lightSt[at * 2] = s;
+	mesh->lightSt[at * 2 + 1] = t;
+	mesh->lightPage[at] = page;
 }
 
 static int UE_AddIndex( ueMesh_t *mesh, unsigned index ) {
@@ -77,7 +108,7 @@ static void UE_Lerp2( const float *a, const float *b, const float *c, float t, f
 	o[1] = k0 * a[1] + k1 * b[1] + k2 * c[1];
 }
 
-static int UE_EmitPatch( ueMesh_t *mesh, const drawVert_t *ctrl, int width, int height ) {
+static int UE_EmitPatch( ueMesh_t *mesh, const drawVert_t *ctrl, int width, int height, int lightmapNum ) {
 	int patchesX, patchesY, px, py, s, t;
 	const int level = UE_PATCH_LEVEL;
 	const int dim = level + 1;
@@ -90,6 +121,7 @@ static int UE_EmitPatch( ueMesh_t *mesh, const drawVert_t *ctrl, int width, int 
 	for ( py = 0; py < patchesY; py++ ) {
 		for ( px = 0; px < patchesX; px++ ) {
 			ueVertex_t grid[5 * 5];
+			float lm[5 * 5][2];
 			int base;
 			int row0 = ( py * 2 ) * width + ( px * 2 );
 
@@ -99,15 +131,24 @@ static int UE_EmitPatch( ueMesh_t *mesh, const drawVert_t *ctrl, int width, int 
 			for ( t = 0; t < dim; t++ ) {
 				float vt = (float)t / (float)level;
 				ueVertex_t col[3];
+				float lmcol[3][2];
 				int i;
 				/* width is s, height is t. Interpolate each column first. */
 				for ( i = 0; i < 3; i++ ) {
 					const drawVert_t *c0 = &ctrl[row0 + 0 * width + i];
 					const drawVert_t *c1 = &ctrl[row0 + 1 * width + i];
 					const drawVert_t *c2 = &ctrl[row0 + 2 * width + i];
+					float a[2], b[2], c[2];
 					UE_Lerp3( c0->xyz, c1->xyz, c2->xyz, vt, col[i].xyz );
 					UE_Lerp3( c0->normal, c1->normal, c2->normal, vt, col[i].normal );
 					UE_Lerp2( c0->st, c1->st, c2->st, vt, col[i].st );
+					a[0] = LittleFloat( c0->lightmap[0] );
+					a[1] = LittleFloat( c0->lightmap[1] );
+					b[0] = LittleFloat( c1->lightmap[0] );
+					b[1] = LittleFloat( c1->lightmap[1] );
+					c[0] = LittleFloat( c2->lightmap[0] );
+					c[1] = LittleFloat( c2->lightmap[1] );
+					UE_Lerp2( a, b, c, vt, lmcol[i] );
 				}
 				for ( s = 0; s < dim; s++ ) {
 					float us = (float)s / (float)level;
@@ -115,6 +156,7 @@ static int UE_EmitPatch( ueMesh_t *mesh, const drawVert_t *ctrl, int width, int 
 					UE_Lerp3( col[0].xyz, col[1].xyz, col[2].xyz, us, dst->xyz );
 					UE_Lerp3( col[0].normal, col[1].normal, col[2].normal, us, dst->normal );
 					UE_Lerp2( col[0].st, col[1].st, col[2].st, us, dst->st );
+					UE_Lerp2( lmcol[0], lmcol[1], lmcol[2], us, lm[t * dim + s] );
 				}
 			}
 			base = mesh->numVerts;
@@ -122,6 +164,7 @@ static int UE_EmitPatch( ueMesh_t *mesh, const drawVert_t *ctrl, int width, int 
 				if ( !UE_AddVert( mesh, &grid[t] ) ) {
 					return 0;
 				}
+				UE_WriteLight( mesh, lm[t][0], lm[t][1], lightmapNum );
 				UE_Bound( mesh, grid[t].xyz );
 			}
 			for ( t = 0; t < level; t++ ) {
@@ -143,7 +186,7 @@ static int UE_EmitPatch( ueMesh_t *mesh, const drawVert_t *ctrl, int width, int 
 	return 1;
 }
 
-static int UE_EmitIndexed( ueMesh_t *mesh, const drawVert_t *verts, int numVerts, const int *indexes, int numIndexes ) {
+static int UE_EmitIndexed( ueMesh_t *mesh, const drawVert_t *verts, int numVerts, const int *indexes, int numIndexes, int lightmapNum ) {
 	int base = mesh->numVerts;
 	int i;
 
@@ -156,6 +199,7 @@ static int UE_EmitIndexed( ueMesh_t *mesh, const drawVert_t *verts, int numVerts
 		if ( !UE_AddVert( mesh, &v ) ) {
 			return 0;
 		}
+		UE_WriteLight( mesh, LittleFloat( verts[i].lightmap[0] ), LittleFloat( verts[i].lightmap[1] ), lightmapNum );
 		UE_Bound( mesh, v.xyz );
 	}
 	for ( i = 0; i + 2 < numIndexes; i += 3 ) {
@@ -276,14 +320,14 @@ static int UE_FillModel( ueMesh_t *mesh, const dmodel_t *models, int numModels, 
 			if ( pw * ph != nvert ) {
 				continue;
 			}
-			if ( !UE_EmitPatch( mesh, verts + vert0, pw, ph ) ) {
+			if ( !UE_EmitPatch( mesh, verts + vert0, pw, ph, LittleLong( ds->lightmapNum ) ) ) {
 				return 0;
 			}
 		} else if ( type == MST_PLANAR || type == MST_TRIANGLE_SOUP ) {
 			if ( index0 < 0 || nindex < 0 || index0 > numIndexes || nindex > numIndexes - index0 ) {
 				continue;
 			}
-			if ( !UE_EmitIndexed( mesh, verts + vert0, nvert, indexes + index0, nindex ) ) {
+			if ( !UE_EmitIndexed( mesh, verts + vert0, nvert, indexes + index0, nindex, LittleLong( ds->lightmapNum ) ) ) {
 				return 0;
 			}
 		}

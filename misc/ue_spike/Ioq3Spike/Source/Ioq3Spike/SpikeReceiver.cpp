@@ -1586,6 +1586,11 @@ static UTexture* FirstTexture(const UMaterialInterface* Mat)
 	{
 		return nullptr;
 	}
+	UTexture* Albedo = nullptr;
+	if (Mat->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("Albedo")), Albedo) && Albedo)
+	{
+		return Albedo;
+	}
 	TArray<UTexture*> Tex;
 	Mat->GetUsedTextures(Tex);
 	for (UTexture* Item : Tex)
@@ -1909,6 +1914,40 @@ void ASpikeReceiver::ApplyFog()
 	}
 }
 
+static bool LevelUsesLightmap(const ULevel* Level)
+{
+	if (!Level)
+	{
+		return false;
+	}
+	for (AActor* Actor : Level->Actors)
+	{
+		if (!Actor)
+		{
+			continue;
+		}
+		TArray<UPrimitiveComponent*> Prims;
+		Actor->GetComponents<UPrimitiveComponent>(Prims);
+		for (UPrimitiveComponent* Prim : Prims)
+		{
+			if (!Prim)
+			{
+				continue;
+			}
+			for (int32 Slot = 0; Slot < Prim->GetNumMaterials(); Slot++)
+			{
+				const UMaterialInterface* Mat = Prim->GetMaterial(Slot);
+				float Scale = 0.f;
+				if (Mat && Mat->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("LightScale")), Scale))
+				{
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
 void ASpikeReceiver::UpdatePorterLevel()
 {
 	if (!PorterStream || bPorterLoaded)
@@ -1920,6 +1959,7 @@ void ASpikeReceiver::UpdatePorterLevel()
 	{
 		return;
 	}
+	const bool bLightmap = LevelUsesLightmap(Level);
 	bool bHasSky = false;
 	int32 Hidden = 0;
 	for (AActor* Actor : Level->Actors)
@@ -1941,8 +1981,13 @@ void ASpikeReceiver::UpdatePorterLevel()
 			if (UDirectionalLightComponent* Fill = Actor->FindComponentByClass<UDirectionalLightComponent>())
 			{
 				Fill->SetForwardShadingPriority(1);
-				/* Horizontal. It misses floors, so it is not the shadow light. */
+				/* Horizontal. It misses floors, so it is not the shadow light.
+				   A lightmap already carries this fill, so the picture turns it off. */
 				Fill->SetCastShadows(false);
+				if (bLightmap)
+				{
+					Fill->SetIntensity(0.f);
+				}
 			}
 		}
 		/* Stair treads face up, so the horizontal hall fill misses them.
@@ -1953,10 +1998,26 @@ void ASpikeReceiver::UpdatePorterLevel()
 		{
 			if (UDirectionalLightComponent* Down = Actor->FindComponentByClass<UDirectionalLightComponent>())
 			{
-				Down->SetIntensity(4.f);
 				Down->SetForwardShadingPriority(0);
-				Down->SetCastShadows(true);
-				Down->SetDynamicShadowDistanceMovableLight(16000.f);
+				if (bLightmap)
+				{
+					Down->SetIntensity(0.f);
+					Down->SetCastShadows(false);
+				}
+				else
+				{
+					Down->SetIntensity(4.f);
+					Down->SetCastShadows(true);
+					Down->SetDynamicShadowDistanceMovableLight(16000.f);
+				}
+			}
+		}
+		if (bLightmap && Label.StartsWith(TEXT("light")) && Label.Len() > 5 && Label.Mid(5).IsNumeric())
+		{
+			if (UPointLightComponent* Lamp = Actor->FindComponentByClass<UPointLightComponent>())
+			{
+				Lamp->SetIntensity(0.f);
+				Lamp->SetCastShadows(false);
 			}
 		}
 		if (ULightComponent* Lamp = Actor->FindComponentByClass<ULightComponent>())
@@ -2010,10 +2071,14 @@ void ASpikeReceiver::UpdatePorterLevel()
 		}
 		SkyLight->bRealTimeCapture = false;
 		SkyLight->bLowerHemisphereIsBlack = true;
-		SkyLight->SetIntensity(2.f);
+		SkyLight->SetIntensity(bLightmap ? 0.f : 2.f);
 		SkyLight->SetLightColor(FLinearColor(1.f, 0.7f, 0.4f));
 		SkyLight->MarkRenderStateDirty();
 		break;
+	}
+	if (bLightmap)
+	{
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: lightmap on, stand-in lights off"));
 	}
 	DressPorter(Level);
 	bPorterLoaded = true;

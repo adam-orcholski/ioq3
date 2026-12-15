@@ -37,6 +37,58 @@ def white_texture():
     return tex
 
 
+def write_white_png(path):
+    # A 4x4 white RGB PNG. The lightmap sampler is linear, and the engine
+    # white square is sRGB, so it cannot be the default on that node.
+    import struct
+    import zlib
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    raw = b"".join(b"\x00" + (b"\xff\xff\xff" * 4) for _ in range(4))
+    ihdr = struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    with open(path, "wb") as handle:
+        handle.write(png)
+
+
+def linear_white():
+    # Placeholder only. Each opaque slot overrides Lightmap with the atlas.
+    # sRGB off and vector-displacement compression match that atlas, which is
+    # what lets the Linear Color sampler compile.
+    import os
+    import tempfile
+
+    name = "T_Q3LightWhite"
+    path = DEST + "/" + name
+    tex = unreal.EditorAssetLibrary.load_asset(path) if unreal.EditorAssetLibrary.does_asset_exist(path) else None
+    if tex is None:
+        folder = os.path.join(tempfile.gettempdir(), "ioq3-spike")
+        os.makedirs(folder, exist_ok=True)
+        png = os.path.join(folder, name + ".png")
+        write_white_png(png)
+        task = unreal.AssetImportTask()
+        task.filename = png
+        task.destination_path = DEST
+        task.destination_name = name
+        task.automated = True
+        task.save = True
+        task.replace_existing = True
+        unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+        tex = unreal.EditorAssetLibrary.load_asset(path)
+        if tex is None:
+            fail("could not import " + name)
+    tex.set_editor_property("srgb", False)
+    tex.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_VECTOR_DISPLACEMENTMAP)
+    tex.set_editor_property("mip_gen_settings", unreal.TextureMipGenSettings.TMGS_NO_MIPMAPS)
+    if not unreal.EditorAssetLibrary.save_loaded_asset(tex):
+        fail("could not save " + name)
+    if bool(tex.get_editor_property("srgb")):
+        fail(name + " stayed sRGB")
+    return tex
+
+
 def new_material(name):
     path = DEST + "/" + name
     if unreal.EditorAssetLibrary.does_asset_exist(path):
@@ -112,6 +164,42 @@ def maximum(mat, a, b, x, y):
     link(a, "", node, "A")
     link(b, "", node, "B")
     return node
+
+
+def make_q3_lightmap():
+    # OpenGL 2 multiplies albedo by the shifted lightmap, then by one overbright
+    # bit. LightScale is that bit (2). TEXCOORD_1 is the atlas. Base color stays
+    # the albedo so a rocket light still adds. Static fills are turned off when
+    # this parent is on the mesh, or the bake would be lit twice.
+    mat = new_material("M_Q3Lightmap")
+    set_surface(mat, unreal.BlendMode.BLEND_OPAQUE, unreal.MaterialShadingModel.MSM_DEFAULT_LIT, False)
+    # World faces are one-sided. set_surface turns two-sided on for effects.
+    mat.set_editor_property("two_sided", False)
+    albedo = expr(mat, unreal.MaterialExpressionTextureSampleParameter2D, -820, -120)
+    albedo.set_editor_property("parameter_name", "Albedo")
+    albedo.set_editor_property("texture", white_texture())
+    light = expr(mat, unreal.MaterialExpressionTextureSampleParameter2D, -820, 160)
+    light.set_editor_property("parameter_name", "Lightmap")
+    light.set_editor_property("texture", linear_white())
+    light.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    uv = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1040, 360)
+    uv.set_editor_property("coordinate_index", 1)
+    link(uv, "", light, "Coordinates")
+    scale = expr(mat, unreal.MaterialExpressionScalarParameter, -820, 460)
+    scale.set_editor_property("parameter_name", "LightScale")
+    scale.set_editor_property("default_value", 2.0)
+    tint = expr(mat, unreal.MaterialExpressionMultiply, -460, 40)
+    link(albedo, "", tint, "A")
+    link(light, "", tint, "B")
+    emit = expr(mat, unreal.MaterialExpressionMultiply, -220, 40)
+    link(tint, "", emit, "A")
+    link(scale, "", emit, "B")
+    plug(emit, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    plug(albedo, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    plug(const1(mat, 1.0, -220, 240), "", unreal.MaterialProperty.MP_ROUGHNESS)
+    plug(const1(mat, 0.0, -220, 320), "", unreal.MaterialProperty.MP_SPECULAR)
+    plug(const1(mat, 0.0, -220, 400), "", unreal.MaterialProperty.MP_METALLIC)
+    finish(mat)
 
 
 def make_lit_vertex():
@@ -451,7 +539,8 @@ def make_fire_sheet(fire_tex):
 
 
 def make_flame(frames):
-    # animMap 10 of flame1 through flame8, additive, crossfaded.
+    # animMap 10 of flame1 through flame8. Each frame lasts 1/10 s.
+    # frac(Time * speed) * count would play all eight frames in one frame.
     mat = new_material("M_FlameAnim")
     set_surface(mat, unreal.BlendMode.BLEND_ADDITIVE, unreal.MaterialShadingModel.MSM_UNLIT, False)
     time = expr(mat, unreal.MaterialExpressionTime, -400, 0)
@@ -465,7 +554,7 @@ def make_flame(frames):
     pick = custom_node(
         mat,
         unreal.CustomMaterialOutputType.CMOT_FLOAT3,
-        "float t = frac(Time * 10.0) * 8.0;\n"
+        "float t = frac(Time * 10.0 / 8.0) * 8.0;\n"
         "int i = clamp((int)t, 0, 7);\n"
         "float w = frac(t);\n"
         "float3 a = F0;\n"
@@ -491,7 +580,7 @@ def make_flame(frames):
 
 def make_screen(letters):
     # computer_blocks17 keeps its bezel and adds the letters animMap at 2 fps.
-    # The list is letters1,2,3,5,4,5,5,5.
+    # Eight steps, so the list lasts 4 seconds. The list is letters1,2,3,5,4,5,5,5.
     mat = new_material("M_ScreenAnim")
     set_surface(mat, unreal.BlendMode.BLEND_OPAQUE, unreal.MaterialShadingModel.MSM_UNLIT, False)
     bezel = albedo(mat, False, -200, -200)
@@ -515,7 +604,7 @@ def make_screen(letters):
     pick = custom_node(
         mat,
         unreal.CustomMaterialOutputType.CMOT_FLOAT3,
-        "float t = frac(Time * 2.0) * 8.0;\n"
+        "float t = frac(Time * 2.0 / 8.0) * 8.0;\n"
         "int i = clamp((int)t, 0, 7);\n"
         "int seq[8] = {0, 1, 2, 4, 3, 4, 4, 4};\n"
         "int n = seq[i];\n"
@@ -639,6 +728,7 @@ def make_fx_texture(name, blend):
 
 
 def main():
+    make_q3_lightmap()
     make_lit_vertex()
     make_lit_color()
     make_view_flat()
