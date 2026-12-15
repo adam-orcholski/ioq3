@@ -24,6 +24,13 @@ same image packet with a handle at or above 3000, then a quad.
 Map (7) is the BSP that was just loaded: u16 name length, then the name
 bytes (maps/q3dm1.bsp). The picture uses it to open a porter level.
 
+A mesh still stores one frame in the vertex block and writes numFrames 1.
+When the model animates or has an albedo, a tail follows the indices:
+u32 extraFrames, then that many frames of xyz and normal floats (same
+layout as the vertex block, without st), then u16 width, u16 height, then
+width*height*4 RGBA bytes. extraFrames is the count after frame 0. Width
+0 means there is no albedo. An older picture stops after the indices.
+
 A frame may continue after the lights with u16 effect count, then that
 many 40-byte records: u16 kind, u16 unused, four color bytes, f32 radius,
 f32 rotation, origin xyz, end xyz. Kinds are rail core, lightning, plasma,
@@ -76,6 +83,14 @@ typedef struct ueMesh_s {
 	unsigned	*indices;
 	float		mins[3];
 	float		maxs[3];
+	/* animFrames includes frame 0. 0 or 1 means the vertex block is enough.
+	   animXyz and animNrm are animFrames * numVerts * 3, Quake units. */
+	int		animFrames;
+	float		*animXyz;
+	float		*animNrm;
+	int		albedoW;
+	int		albedoH;
+	unsigned char	*albedo;
 } ueMesh_t;
 
 typedef struct ueDrawEnt_s {

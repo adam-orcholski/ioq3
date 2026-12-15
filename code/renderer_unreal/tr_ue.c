@@ -18,6 +18,7 @@ the player moves in the one Unreal window.
 #endif
 
 #include "../qcommon/q_shared.h"
+#include "../qcommon/qfiles.h"
 #include "../renderercommon/tr_public.h"
 #include "ue_mesh.h"
 
@@ -498,7 +499,9 @@ static void UE_TryConnect( void ) {
 	/* A full send buffer must not stall the game. Menu quit used to sit
 	   forever inside send() while the picture stopped reading. */
 	{
-		DWORD sndMs = 500;
+		/* A few-megabyte sarge frame block has to finish. A stuck picture
+		   still unblocks, so quit cannot sit inside send forever. */
+		DWORD sndMs = 4000;
 		setsockopt( s, SOL_SOCKET, SO_SNDTIMEO, (char *)&sndMs, sizeof( sndMs ) );
 	}
 	ue_sock = s;
@@ -1185,6 +1188,182 @@ static int UE_NoMarks( int numPoints, const vec3_t *points, const vec3_t project
 	return 0;
 }
 
+static void UE_TakeAlbedo( ueMesh_t *mesh, byte *pic, int w, int h ) {
+	int bytes;
+	if ( !pic || w < 1 || h < 1 || w > UE_MAX_IMAGE || h > UE_MAX_IMAGE ) {
+		if ( pic ) {
+			ri.Free( pic );
+		}
+		return;
+	}
+	bytes = w * h * 4;
+	mesh->albedo = (unsigned char *)malloc( (size_t)bytes );
+	if ( !mesh->albedo ) {
+		ri.Free( pic );
+		return;
+	}
+	memcpy( mesh->albedo, pic, (size_t)bytes );
+	mesh->albedoW = w;
+	mesh->albedoH = h;
+	ri.Free( pic );
+}
+
+static byte *UE_ImageForName( const char *shader, int *w, int *h ) {
+	char image[128];
+	qboolean whiteOnly = qfalse;
+	if ( !shader || !shader[0] ) {
+		return NULL;
+	}
+	if ( UE_FindShaderImage( shader, image, sizeof( image ), &whiteOnly ) ) {
+		if ( image[0] ) {
+			return UE_LoadImageFile( image, w, h );
+		}
+		return NULL;
+	}
+	return UE_LoadImageFile( shader, w, h );
+}
+
+static int UE_ReadSkinLines( const char *text, int len, char surfs[][64], char images[][MAX_QPATH], int maxLines ) {
+	int count = 0;
+	int i = 0;
+	while ( i < len && count < maxLines ) {
+		int start = i;
+		int comma = -1;
+		int end;
+		int nameLen;
+		int pathLen;
+		int path;
+		while ( i < len && text[i] != '\n' && text[i] != '\r' ) {
+			if ( text[i] == ',' && comma < 0 ) {
+				comma = i;
+			}
+			i++;
+		}
+		end = i;
+		if ( comma > start ) {
+			nameLen = comma - start;
+			path = comma + 1;
+			while ( nameLen > 0 && ( text[start + nameLen - 1] == ' ' || text[start + nameLen - 1] == '\t' ) ) {
+				nameLen--;
+			}
+			while ( path < end && ( text[path] == ' ' || text[path] == '\t' ) ) {
+				path++;
+			}
+			while ( end > path && ( text[end - 1] == ' ' || text[end - 1] == '\t' ) ) {
+				end--;
+			}
+			pathLen = end - path;
+			if ( nameLen > 0 && pathLen > 0 && memchr( text + path, '/', (size_t)pathLen ) ) {
+				if ( nameLen > 63 ) {
+					nameLen = 63;
+				}
+				if ( pathLen >= MAX_QPATH ) {
+					pathLen = MAX_QPATH - 1;
+				}
+				memcpy( surfs[count], text + start, (size_t)nameLen );
+				surfs[count][nameLen] = '\0';
+				memcpy( images[count], text + path, (size_t)pathLen );
+				images[count][pathLen] = '\0';
+				count++;
+			}
+		}
+		while ( i < len && ( text[i] == '\n' || text[i] == '\r' ) ) {
+			i++;
+		}
+	}
+	return count;
+}
+
+static void UE_AttachPlayerSkin( ueMesh_t *mesh, const ueMd3Surf_t *surfs, int numSurfs ) {
+	char skin[MAX_QPATH];
+	char skinSurfs[32][64];
+	char skinImages[32][MAX_QPATH];
+	void *buf = NULL;
+	int len;
+	int lines;
+	int w = 0;
+	int h = 0;
+	int best = -1;
+	int bestVerts = -1;
+	int i;
+	int line;
+	const char *image = NULL;
+	byte *pic;
+	char *dot;
+
+	Q_strncpyz( skin, mesh->name, sizeof( skin ) );
+	dot = strrchr( skin, '.' );
+	if ( !dot ) {
+		return;
+	}
+	*dot = '\0';
+	Q_strcat( skin, sizeof( skin ), "_default.skin" );
+	len = ri.FS_ReadFile( skin, &buf );
+	if ( !buf || len <= 0 ) {
+		if ( buf ) {
+			ri.FS_FreeFile( buf );
+		}
+		return;
+	}
+	lines = UE_ReadSkinLines( (const char *)buf, len, skinSurfs, skinImages, 32 );
+	ri.FS_FreeFile( buf );
+	for ( i = 0; i < numSurfs; i++ ) {
+		if ( surfs[i].numVerts > bestVerts ) {
+			best = i;
+			bestVerts = surfs[i].numVerts;
+		}
+	}
+	if ( best >= 0 ) {
+		for ( line = 0; line < lines; line++ ) {
+			if ( !Q_stricmp( skinSurfs[line], surfs[best].name ) ) {
+				image = skinImages[line];
+				break;
+			}
+		}
+	}
+	if ( !image && lines > 0 ) {
+		image = skinImages[0];
+	}
+	if ( !image ) {
+		return;
+	}
+	pic = UE_ImageForName( image, &w, &h );
+	UE_TakeAlbedo( mesh, pic, w, h );
+}
+
+static void UE_AttachWeaponImage( ueMesh_t *mesh, const ueMd3Surf_t *surfs, int numSurfs ) {
+	int i;
+	int best = -1;
+	int bestVerts = -1;
+	int w = 0;
+	int h = 0;
+	byte *pic = NULL;
+	char fallback[MAX_QPATH];
+	char *dot;
+
+	for ( i = 0; i < numSurfs; i++ ) {
+		if ( !surfs[i].shader[0] ) {
+			continue;
+		}
+		if ( surfs[i].numVerts > bestVerts ) {
+			best = i;
+			bestVerts = surfs[i].numVerts;
+		}
+	}
+	if ( best >= 0 ) {
+		pic = UE_ImageForName( surfs[best].shader, &w, &h );
+	}
+	if ( !pic ) {
+		Q_strncpyz( fallback, mesh->name, sizeof( fallback ) );
+		dot = strrchr( fallback, '.' );
+		if ( dot ) {
+			*dot = '\0';
+		}
+		pic = UE_ImageForName( fallback, &w, &h );
+	}
+	UE_TakeAlbedo( mesh, pic, w, h );
+}
+
 static qhandle_t UE_RegisterModelReal( const char *name ) {
 	ueStoredModel_t *existing;
 	ueStoredModel_t *m;
@@ -1228,20 +1407,48 @@ static qhandle_t UE_RegisterModelReal( const char *name ) {
 	err[0] = '\0';
 	memset( &mesh, 0, sizeof( mesh ) );
 	memset( &pose, 0, sizeof( pose ) );
-	if ( !UE_LoadMd3( (const unsigned char *)buf, len, name, &mesh, &pose, err, sizeof( err ) ) ) {
-		ri.Printf( PRINT_WARNING, "unreal spike: %s (%s)\n", filename, err[0] ? err : "parse failed" );
-		UE_FreeMesh( &mesh );
-		UE_FreePose( &pose );
-		ri.FS_FreeFile( buf );
-		if ( UE_AcceptWeaponModel( name ) ) {
-			return 0;
+	{
+		float *xyz = NULL;
+		float *normals = NULL;
+		char *frameNames = NULL;
+		ueMd3Surf_t surfs[MD3_MAX_SURFACES];
+		int numSurfs = 0;
+		int frames;
+		if ( !UE_LoadMd3Morph( (const unsigned char *)buf, len, name, &mesh, &pose, &xyz, &normals, &frameNames, surfs, MD3_MAX_SURFACES, &numSurfs, err, sizeof( err ) ) ) {
+			ri.Printf( PRINT_WARNING, "unreal spike: %s (%s)\n", filename, err[0] ? err : "parse failed" );
+			UE_FreeMesh( &mesh );
+			UE_FreePose( &pose );
+			free( xyz );
+			free( normals );
+			free( frameNames );
+			ri.FS_FreeFile( buf );
+			if ( UE_AcceptWeaponModel( name ) ) {
+				return 0;
+			}
+			return UE_Handle( m );
 		}
-		return UE_Handle( m );
+		ri.FS_FreeFile( buf );
+		free( frameNames );
+		frames = pose.numFrames;
+		if ( mesh.numVerts > 0 && frames > 1 && xyz && normals ) {
+			mesh.animFrames = frames;
+			mesh.animXyz = xyz;
+			mesh.animNrm = normals;
+		} else {
+			free( xyz );
+			free( normals );
+			mesh.animFrames = 1;
+		}
+		if ( UE_AcceptPlayerModel( name ) ) {
+			UE_AttachPlayerSkin( &mesh, surfs, numSurfs );
+		} else {
+			UE_AttachWeaponImage( &mesh, surfs, numSurfs );
+		}
+		m->pose = pose;
+		UE_StoreMesh( m, &mesh );
+		ri.Printf( PRINT_ALL, "unreal spike: model %s (%d verts, %d frames, image %dx%d)\n",
+			name, m->mesh.numVerts, frames, m->mesh.albedoW, m->mesh.albedoH );
 	}
-	ri.FS_FreeFile( buf );
-	m->pose = pose;
-	UE_StoreMesh( m, &mesh );
-	ri.Printf( PRINT_ALL, "unreal spike: model %s (%d verts)\n", name, m->mesh.numVerts );
 	return UE_Handle( m );
 }
 

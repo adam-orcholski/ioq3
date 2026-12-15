@@ -62,7 +62,7 @@ int UE_LoadMd3Morph( const unsigned char *data, int size, const char *name, ueMe
 
 void UE_FreePose( ueMd3Pose_t *pose );
 
-/* 1 when name is one part of the first player model the spike converts. */
+/* 1 for models/players/sarge lower, upper, and head. Other players stay out. */
 int UE_AcceptPlayerModel( const char *name );
 void UE_ResetPlayerFilter( void );
 

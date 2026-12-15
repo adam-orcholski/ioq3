@@ -44,6 +44,21 @@ private:
 		TArray<int32> Indices;
 		TArray<FVector> Normals;
 		TArray<FVector2D> UVs;
+		TArray<FLinearColor> Colors;
+		TArray<FVector> FramePos;
+		TArray<FVector> FrameNrm;
+		TArray<uint8> Albedo;
+		int32 NumAnimFrames = 1;
+		int32 AlbedoW = 0;
+		int32 AlbedoH = 0;
+		UMaterialInterface* SkinMaterial = nullptr;
+		UMaterialInterface* ViewSkinMaterial = nullptr;
+		int32 WorldFrame = -1;
+		int32 WorldOld = -1;
+		float WorldLerp = -1.f;
+		int32 ViewFrame = -1;
+		int32 ViewOld = -1;
+		float ViewLerp = -1.f;
 		UProceduralMeshComponent* Component = nullptr;
 		UProceduralMeshComponent* ViewComponent = nullptr;
 	};
@@ -53,6 +68,9 @@ private:
 		FString Name;
 		FVector Origin = FVector::ZeroVector;
 		float Axis[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+		int32 Frame = 0;
+		int32 OldFrame = 0;
+		float Backlerp = 0.f;
 		int32 RenderFx = 0;
 	};
 
@@ -106,6 +124,7 @@ private:
 	void Consume(const uint8* Data, int32 Len);
 	void BuildMesh(FSpikeMesh& Mesh);
 	void EnsureViewComponent(FSpikeMesh& Mesh);
+	void PoseComponent(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, int32 Frame, int32 OldFrame, float Backlerp, int32& CacheFrame, int32& CacheOld, float& CacheLerp);
 	void ApplyFrame();
 	void ApplyLights();
 	void ApplyFx();
@@ -185,6 +204,7 @@ private:
 	float QuadVidH = 720.f;
 	bool bLoggedQuads = false;
 	bool bLoggedViewWeapon = false;
+	bool bLoggedSarge = false;
 	bool bLoggedLight = false;
 	bool bLoggedCinematic = false;
 	bool bLoggedFx = false;
@@ -195,6 +215,12 @@ private:
 
 	UPROPERTY()
 	TArray<TObjectPtr<UTexture2D>> Images;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UTexture2D>> ModelTextures;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UMaterialInterface>> ModelMaterials;
 
 	void DropClient();
 };

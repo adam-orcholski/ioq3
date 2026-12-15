@@ -866,57 +866,18 @@ void UE_FreePose( ueMd3Pose_t *pose ) {
 	pose->numFrames = 0;
 }
 
-static char ue_playerRoot[64];
-
 void UE_ResetPlayerFilter( void ) {
-	ue_playerRoot[0] = '\0';
 }
 
 int UE_AcceptPlayerModel( const char *name ) {
-	const char *players = "models/players/";
-	const char *rest;
-	const char *slash;
-	char root[64];
-	int rootLen;
+	const char *players = "models/players/sarge/";
+	const char *part;
 
-	if ( Q_stricmpn( name, players, (int)strlen( players ) ) ) {
+	if ( !name || Q_stricmpn( name, players, (int)strlen( players ) ) ) {
 		return 0;
 	}
-	rest = name + strlen( players );
-	if ( !Q_stricmpn( rest, "heads/", 6 ) ) {
-		const char *head = rest + 6;
-		const char *slash2 = strchr( head, '/' );
-		if ( !slash2 ) {
-			return 0;
-		}
-		rootLen = (int)( slash2 - head );
-		if ( rootLen <= 0 || rootLen >= (int)sizeof( root ) ) {
-			return 0;
-		}
-		memcpy( root, head, (size_t)rootLen );
-		root[rootLen] = '\0';
-		if ( !ue_playerRoot[0] ) {
-			Q_strncpyz( ue_playerRoot, root, sizeof( ue_playerRoot ) );
-		}
-		return !Q_stricmp( root, ue_playerRoot );
-	}
-	slash = strchr( rest, '/' );
-	if ( !slash ) {
-		return 0;
-	}
-	rootLen = (int)( slash - rest );
-	if ( rootLen <= 0 || rootLen >= (int)sizeof( root ) ) {
-		return 0;
-	}
-	memcpy( root, rest, (size_t)rootLen );
-	root[rootLen] = '\0';
-	if ( !ue_playerRoot[0] ) {
-		Q_strncpyz( ue_playerRoot, root, sizeof( ue_playerRoot ) );
-	}
-	if ( Q_stricmp( root, ue_playerRoot ) ) {
-		return 0;
-	}
-	return !Q_stricmp( slash + 1, "lower.md3" ) || !Q_stricmp( slash + 1, "upper.md3" ) || !Q_stricmp( slash + 1, "head.md3" );
+	part = name + strlen( players );
+	return !Q_stricmp( part, "lower.md3" ) || !Q_stricmp( part, "upper.md3" ) || !Q_stricmp( part, "head.md3" );
 }
 
 int UE_AcceptWeaponModel( const char *name ) {

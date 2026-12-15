@@ -18,6 +18,8 @@
 #include "NiagaraSystem.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionTextureSample.h"
 #include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
@@ -164,6 +166,89 @@ namespace
 		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
 		{
 			EditorData->EmissiveColor.Connect(0, Constant);
+			EditorData->Opacity.Connect(0, Opacity);
+		}
+		Material->UpdateCachedExpressionData();
+		Material->ForceRecompileForRendering();
+		return Material;
+	}
+
+	UTexture2D* MakeModelTexture(UObject* Outer, int32 W, int32 H, const uint8* Rgba)
+	{
+		UTexture2D* Tex = MakeRgbaTexture(Outer, W, H, Rgba);
+		if (!Tex)
+		{
+			return nullptr;
+		}
+		Tex->SRGB = true;
+		Tex->AddressX = TA_Wrap;
+		Tex->AddressY = TA_Wrap;
+		Tex->UpdateResource();
+		return Tex;
+	}
+
+	/* World sarge and dropped guns stay readable in the hall, and the fill still tints them. */
+	UMaterial* MakeSkinMaterial(UObject* Outer, const FName Name, UTexture* Tex)
+	{
+		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
+		UMaterialExpressionTextureSample* Sample = NewObject<UMaterialExpressionTextureSample>(Material);
+		UMaterialExpressionConstant* Scale = NewObject<UMaterialExpressionConstant>(Material);
+		UMaterialExpressionMultiply* Emissive = NewObject<UMaterialExpressionMultiply>(Material);
+		UMaterialExpressionConstant* Rough = NewObject<UMaterialExpressionConstant>(Material);
+		UMaterialExpressionConstant* Spec = NewObject<UMaterialExpressionConstant>(Material);
+		Sample->Texture = Tex;
+		Sample->SamplerType = SAMPLERTYPE_Color;
+		Scale->R = 0.55f;
+		Rough->R = 1.f;
+		Spec->R = 0.f;
+		Sample->Material = Material;
+		Scale->Material = Material;
+		Emissive->Material = Material;
+		Rough->Material = Material;
+		Spec->Material = Material;
+		Material->GetExpressionCollection().AddExpression(Sample);
+		Material->GetExpressionCollection().AddExpression(Scale);
+		Material->GetExpressionCollection().AddExpression(Emissive);
+		Material->GetExpressionCollection().AddExpression(Rough);
+		Material->GetExpressionCollection().AddExpression(Spec);
+		Emissive->A.Connect(0, Sample);
+		Emissive->B.Connect(0, Scale);
+		Material->MaterialDomain = MD_Surface;
+		Material->BlendMode = BLEND_Opaque;
+		Material->SetShadingModel(MSM_DefaultLit);
+		Material->TwoSided = true;
+		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
+		{
+			EditorData->BaseColor.Connect(0, Sample);
+			EditorData->EmissiveColor.Connect(0, Emissive);
+			EditorData->Roughness.Connect(0, Rough);
+			EditorData->Specular.Connect(0, Spec);
+		}
+		Material->UpdateCachedExpressionData();
+		Material->ForceRecompileForRendering();
+		return Material;
+	}
+
+	UMaterial* MakeTexturedViewMaterial(UObject* Outer, const FName Name, UTexture* Tex)
+	{
+		UMaterial* Material = NewObject<UMaterial>(Outer, Name, RF_Transient);
+		UMaterialExpressionTextureSample* Sample = NewObject<UMaterialExpressionTextureSample>(Material);
+		UMaterialExpressionConstant* Opacity = NewObject<UMaterialExpressionConstant>(Material);
+		Sample->Texture = Tex;
+		Sample->SamplerType = SAMPLERTYPE_Color;
+		Opacity->R = 1.f;
+		Sample->Material = Material;
+		Opacity->Material = Material;
+		Material->GetExpressionCollection().AddExpression(Sample);
+		Material->GetExpressionCollection().AddExpression(Opacity);
+		Material->MaterialDomain = MD_Surface;
+		Material->BlendMode = BLEND_Translucent;
+		Material->SetShadingModel(MSM_Unlit);
+		Material->TwoSided = true;
+		Material->bDisableDepthTest = true;
+		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
+		{
+			EditorData->EmissiveColor.Connect(0, Sample);
 			EditorData->Opacity.Connect(0, Opacity);
 		}
 		Material->UpdateCachedExpressionData();
@@ -541,6 +626,11 @@ FMatrix ASpikeReceiver::EntityMatrix(const FSpikeEnt& Ent) const
 
 void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 {
+	if (Mesh.ViewComponent)
+	{
+		Mesh.ViewComponent->DestroyComponent();
+		Mesh.ViewComponent = nullptr;
+	}
 	if (!Mesh.Component)
 	{
 		Mesh.Component = NewObject<UProceduralMeshComponent>(this);
@@ -548,42 +638,86 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 		Mesh.Component->RegisterComponent();
 	}
 	TArray<FProcMeshTangent> Tangents;
-	TArray<FLinearColor> Colors;
-	Colors.Reserve(Mesh.Vertices.Num());
-	const bool bDoor = Mesh.Name.StartsWith(TEXT("*")) && Mesh.Name != TEXT("*0");
-	const bool bPlayer = Mesh.Name.Contains(TEXT("players"));
-	for (int32 i = 0; i < Mesh.Vertices.Num(); i++)
+	Mesh.Colors.Reset();
+	Mesh.Colors.Reserve(Mesh.Vertices.Num());
+	Mesh.SkinMaterial = nullptr;
+	Mesh.ViewSkinMaterial = nullptr;
+	const bool bTextured = Mesh.AlbedoW > 0 && Mesh.AlbedoH > 0 && Mesh.Albedo.Num() == Mesh.AlbedoW * Mesh.AlbedoH * 4;
+	if (bTextured)
 	{
-		if (bDoor)
+		UTexture2D* Tex = MakeModelTexture(this, Mesh.AlbedoW, Mesh.AlbedoH, Mesh.Albedo.GetData());
+		if (Tex)
 		{
-			Colors.Add(FLinearColor(0.88f, 0.25f, 0.25f));
+			ModelTextures.Add(Tex);
+			UMaterial* Skin = MakeSkinMaterial(this, MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikeSkin")), Tex);
+			UMaterial* View = MakeTexturedViewMaterial(this, MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikeViewSkin")), Tex);
+			ModelMaterials.Add(Skin);
+			ModelMaterials.Add(View);
+			Mesh.SkinMaterial = Skin;
+			Mesh.ViewSkinMaterial = View;
 		}
-		else if (bPlayer)
+		Mesh.Colors.Init(FLinearColor::White, Mesh.Vertices.Num());
+		Mesh.Albedo.Empty();
+	}
+	if (!Mesh.SkinMaterial)
+	{
+		const bool bDoor = Mesh.Name.StartsWith(TEXT("*")) && Mesh.Name != TEXT("*0");
+		const bool bPlayer = Mesh.Name.Contains(TEXT("players"));
+		for (int32 i = 0; i < Mesh.Vertices.Num(); i++)
 		{
-			Colors.Add(FLinearColor(0.19f, 0.75f, 0.38f));
-		}
-		else
-		{
-			const FVector N = Mesh.Normals.IsValidIndex(i) ? Mesh.Normals[i].GetSafeNormal() : FVector::UpVector;
-			Colors.Add(FLinearColor(
-				0.22f + 0.70f * FMath::Abs((float)N.X),
-				0.22f + 0.70f * FMath::Abs((float)N.Y),
-				0.22f + 0.70f * FMath::Abs((float)N.Z)));
+			if (bDoor)
+			{
+				Mesh.Colors.Add(FLinearColor(0.88f, 0.25f, 0.25f));
+			}
+			else if (bPlayer)
+			{
+				Mesh.Colors.Add(FLinearColor(0.19f, 0.75f, 0.38f));
+			}
+			else
+			{
+				const FVector N = Mesh.Normals.IsValidIndex(i) ? Mesh.Normals[i].GetSafeNormal() : FVector::UpVector;
+				Mesh.Colors.Add(FLinearColor(
+					0.22f + 0.70f * FMath::Abs((float)N.X),
+					0.22f + 0.70f * FMath::Abs((float)N.Y),
+					0.22f + 0.70f * FMath::Abs((float)N.Z)));
+			}
 		}
 	}
-	UMaterialInterface* Mat = WorldMaterial;
-	if (Mesh.Name.StartsWith(TEXT("*")) && Mesh.Name != TEXT("*0"))
+	UMaterialInterface* Mat = WorldMaterial.Get();
+	if (Mesh.SkinMaterial)
 	{
-		Mat = DoorMaterial;
+		Mat = Mesh.SkinMaterial;
+	}
+	else if (Mesh.Name.StartsWith(TEXT("*")) && Mesh.Name != TEXT("*0"))
+	{
+		Mat = DoorMaterial.Get();
 	}
 	else if (Mesh.Name.Contains(TEXT("players")))
 	{
-		Mat = PlayerMaterial;
+		Mat = PlayerMaterial.Get();
 	}
-	Mesh.Component->CreateMeshSection_LinearColor(0, Mesh.Vertices, Mesh.Indices, Mesh.Normals, Mesh.UVs, Colors, Tangents, false);
+	Mesh.Component->CreateMeshSection_LinearColor(0, Mesh.Vertices, Mesh.Indices, Mesh.Normals, Mesh.UVs, Mesh.Colors, Tangents, false);
 	if (Mat)
 	{
 		Mesh.Component->SetMaterial(0, Mat);
+	}
+	Mesh.WorldFrame = -1;
+	Mesh.WorldOld = -1;
+	Mesh.WorldLerp = -1.f;
+	Mesh.ViewFrame = -1;
+	Mesh.ViewOld = -1;
+	Mesh.ViewLerp = -1.f;
+	if (Mesh.NumAnimFrames < 1)
+	{
+		Mesh.NumAnimFrames = 1;
+	}
+	if (Mesh.FramePos.Num() != Mesh.NumAnimFrames * Mesh.Vertices.Num())
+	{
+		Mesh.NumAnimFrames = 1;
+		Mesh.FramePos.Reset();
+		Mesh.FrameNrm.Reset();
+		Mesh.FramePos.Append(Mesh.Vertices);
+		Mesh.FrameNrm.Append(Mesh.Normals);
 	}
 }
 
@@ -598,12 +732,80 @@ void ASpikeReceiver::EnsureViewComponent(FSpikeMesh& Mesh)
 	Mesh.ViewComponent->RegisterComponent();
 	TArray<FProcMeshTangent> Tangents;
 	TArray<FLinearColor> Colors;
-	Colors.Init(FLinearColor(0.72f, 0.62f, 0.42f), Mesh.Vertices.Num());
+	if (Mesh.ViewSkinMaterial)
+	{
+		Colors.Init(FLinearColor::White, Mesh.Vertices.Num());
+	}
+	else
+	{
+		Colors.Init(FLinearColor(0.72f, 0.62f, 0.42f), Mesh.Vertices.Num());
+	}
 	Mesh.ViewComponent->CreateMeshSection_LinearColor(0, Mesh.Vertices, Mesh.Indices, Mesh.Normals, Mesh.UVs, Colors, Tangents, false);
-	Mesh.ViewComponent->SetMaterial(0, ViewWeaponMaterial ? ViewWeaponMaterial : PlayerMaterial);
+	UMaterialInterface* ViewMat = Mesh.ViewSkinMaterial;
+	if (!ViewMat)
+	{
+		ViewMat = ViewWeaponMaterial.Get();
+	}
+	if (!ViewMat)
+	{
+		ViewMat = PlayerMaterial.Get();
+	}
+	Mesh.ViewComponent->SetMaterial(0, ViewMat);
 	Mesh.ViewComponent->SetTranslucentSortPriority(100);
 	Mesh.ViewComponent->SetVisibility(false);
 	Mesh.ViewComponent->SetCastShadow(false);
+}
+
+void ASpikeReceiver::PoseComponent(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, int32 Frame, int32 OldFrame, float Backlerp, int32& CacheFrame, int32& CacheOld, float& CacheLerp)
+{
+	const int32 Count = Mesh.Vertices.Num();
+	if (!Comp || Count < 1 || Mesh.NumAnimFrames < 2)
+	{
+		return;
+	}
+	if (Mesh.FramePos.Num() != Mesh.NumAnimFrames * Count || Mesh.FrameNrm.Num() != Mesh.FramePos.Num())
+	{
+		return;
+	}
+	Frame = FMath::Clamp(Frame, 0, Mesh.NumAnimFrames - 1);
+	OldFrame = FMath::Clamp(OldFrame, 0, Mesh.NumAnimFrames - 1);
+	const float Lerp = FMath::Clamp(Backlerp, 0.f, 1.f);
+	if (CacheFrame == Frame && CacheOld == OldFrame && FMath::IsNearlyEqual(CacheLerp, Lerp))
+	{
+		return;
+	}
+	CacheFrame = Frame;
+	CacheOld = OldFrame;
+	CacheLerp = Lerp;
+	const FVector* NewP = Mesh.FramePos.GetData() + Frame * Count;
+	const FVector* OldP = Mesh.FramePos.GetData() + OldFrame * Count;
+	const FVector* NewN = Mesh.FrameNrm.GetData() + Frame * Count;
+	const FVector* OldN = Mesh.FrameNrm.GetData() + OldFrame * Count;
+	TArray<FVector> Pos;
+	TArray<FVector> Nrm;
+	Pos.SetNumUninitialized(Count);
+	Nrm.SetNumUninitialized(Count);
+	const float Front = 1.f - Lerp;
+	if (Frame == OldFrame || Lerp <= 0.001f)
+	{
+		FMemory::Memcpy(Pos.GetData(), NewP, sizeof(FVector) * Count);
+		FMemory::Memcpy(Nrm.GetData(), NewN, sizeof(FVector) * Count);
+	}
+	else if (Lerp >= 0.999f)
+	{
+		FMemory::Memcpy(Pos.GetData(), OldP, sizeof(FVector) * Count);
+		FMemory::Memcpy(Nrm.GetData(), OldN, sizeof(FVector) * Count);
+	}
+	else
+	{
+		for (int32 i = 0; i < Count; i++)
+		{
+			Pos[i] = OldP[i] * Lerp + NewP[i] * Front;
+			Nrm[i] = (OldN[i] * Lerp + NewN[i] * Front).GetSafeNormal();
+		}
+	}
+	TArray<FProcMeshTangent> Tangents;
+	Comp->UpdateMeshSection_LinearColor(0, Pos, Nrm, Mesh.UVs, Mesh.Colors, Tangents);
 }
 
 void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
@@ -685,6 +887,12 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 		Slot->Normals.Reset();
 		Slot->UVs.Reset();
 		Slot->Indices.Reset();
+		Slot->FramePos.Reset();
+		Slot->FrameNrm.Reset();
+		Slot->Albedo.Reset();
+		Slot->NumAnimFrames = 1;
+		Slot->AlbedoW = 0;
+		Slot->AlbedoH = 0;
 		Slot->Vertices.Reserve(NumVerts);
 		Slot->Normals.Reserve(NumVerts);
 		Slot->UVs.Reserve(NumVerts);
@@ -721,10 +929,57 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 				Slot->Indices.Add(B);
 			}
 		}
+		if (Ok && P + 8 <= End)
+		{
+			const uint32 Extra = ReadU32(P, End, Ok);
+			const int64 FrameBytes = (int64)Extra * (int64)NumVerts * 24;
+			if (!Ok || Extra > 1024 || NumVerts > 100000 || FrameBytes < 0 || P + FrameBytes + 4 > End)
+			{
+				Ok = false;
+			}
+			else
+			{
+				Slot->FramePos.Reserve((int32)((Extra + 1) * NumVerts));
+				Slot->FrameNrm.Reserve((int32)((Extra + 1) * NumVerts));
+				Slot->FramePos.Append(Slot->Vertices);
+				Slot->FrameNrm.Append(Slot->Normals);
+				for (uint32 f = 0; f < Extra; f++)
+				{
+					for (uint32 v = 0; v < NumVerts; v++)
+					{
+						const float X = ReadF32(P, End, Ok);
+						const float Y = ReadF32(P, End, Ok);
+						const float Z = ReadF32(P, End, Ok);
+						const float Nx = ReadF32(P, End, Ok);
+						const float Ny = ReadF32(P, End, Ok);
+						const float Nz = ReadF32(P, End, Ok);
+						Slot->FramePos.Add(ConvertPoint(X, Y, Z, Scale));
+						Slot->FrameNrm.Add(ConvertDir(Nx, Ny, Nz).GetSafeNormal());
+					}
+				}
+				const uint16 TexW = ReadU16(P, End, Ok);
+				const uint16 TexH = ReadU16(P, End, Ok);
+				if (Ok && TexW > 0 && TexH > 0 && TexW <= 2048 && TexH <= 2048)
+				{
+					const int64 TexBytes = (int64)TexW * (int64)TexH * 4;
+					if (P + TexBytes <= End)
+					{
+						Slot->AlbedoW = (int32)TexW;
+						Slot->AlbedoH = (int32)TexH;
+						Slot->Albedo.Append(P, (int32)TexBytes);
+					}
+				}
+				if (Ok && Extra > 0)
+				{
+					Slot->NumAnimFrames = (int32)Extra + 1;
+				}
+			}
+		}
 		if (Ok)
 		{
 			BuildMesh(*Slot);
-			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: mesh %s  %d verts"), *Name, Slot->Vertices.Num());
+			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: mesh %s  %d verts frames %d tex %dx%d"),
+				*Name, Slot->Vertices.Num(), Slot->NumAnimFrames, Slot->AlbedoW, Slot->AlbedoH);
 		}
 		return;
 	}
@@ -862,9 +1117,9 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 		{
 			Ent.Axis[a] = ReadF32(P, End, Ok);
 		}
-		ReadU32(P, End, Ok);
-		ReadU32(P, End, Ok);
-		ReadF32(P, End, Ok);
+		Ent.Frame = (int32)ReadU32(P, End, Ok);
+		Ent.OldFrame = (int32)ReadU32(P, End, Ok);
+		Ent.Backlerp = ReadF32(P, End, Ok);
 		Ent.RenderFx = (int32)ReadU32(P, End, Ok);
 		ReadU32(P, End, Ok);
 		if (!Ok)
@@ -1286,6 +1541,13 @@ void ASpikeReceiver::ApplyFrame()
 		{
 			Mesh.Component->SetVisibility(true);
 			Mesh.Component->SetWorldTransform(FTransform(EntityMatrix(*WorldEnt)));
+			PoseComponent(Mesh, Mesh.Component, WorldEnt->Frame, WorldEnt->OldFrame, WorldEnt->Backlerp, Mesh.WorldFrame, Mesh.WorldOld, Mesh.WorldLerp);
+			if (!bLoggedSarge && Mesh.Name.Contains(TEXT("sarge/lower")) && WorldEnt->Frame > 0)
+			{
+				bLoggedSarge = true;
+				UE_LOG(LogTemp, Display, TEXT("ioq3 spike: sarge frame %d old %d lerp %.2f at %s"),
+					WorldEnt->Frame, WorldEnt->OldFrame, WorldEnt->Backlerp, *WorldEnt->Origin.ToString());
+			}
 		}
 		if (!ViewEnt)
 		{
@@ -1302,6 +1564,7 @@ void ASpikeReceiver::ApplyFrame()
 		}
 		Mesh.ViewComponent->SetVisibility(true);
 		Mesh.ViewComponent->SetWorldTransform(FTransform(EntityMatrix(*ViewEnt)));
+		PoseComponent(Mesh, Mesh.ViewComponent, ViewEnt->Frame, ViewEnt->OldFrame, ViewEnt->Backlerp, Mesh.ViewFrame, Mesh.ViewOld, Mesh.ViewLerp);
 		if (!bLoggedViewWeapon)
 		{
 			bLoggedViewWeapon = true;

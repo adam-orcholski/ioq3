@@ -85,10 +85,32 @@ unsigned char *UE_PackMesh( const ueMesh_t *mesh, int *outLen ) {
 	int nameLen = UE_NameLen( mesh->name );
 	int vertBytes = mesh->numVerts * (int)sizeof( ueVertex_t );
 	int indexBytes = mesh->numIndices * (int)sizeof( unsigned );
-	int payloadLen = 4 + 2 + nameLen + 12 + vertBytes + indexBytes;
-	unsigned char *p = UE_Alloc( payloadLen );
+	int extra = 0;
+	int albedoBytes = 0;
+	int tail = 0;
+	int payloadLen;
+	unsigned char *p;
 	unsigned char *w;
 	int i;
+	int f;
+
+	if ( mesh->animFrames > 1 && mesh->animXyz && mesh->animNrm && mesh->numVerts > 0 && mesh->animFrames <= 1024 ) {
+		extra = mesh->animFrames - 1;
+	}
+	if ( mesh->albedo && mesh->albedoW > 0 && mesh->albedoH > 0 && mesh->albedoW <= 2048 && mesh->albedoH <= 2048 ) {
+		albedoBytes = mesh->albedoW * mesh->albedoH * 4;
+	}
+	if ( extra > 0 || albedoBytes > 0 ) {
+		long long bytes = 4LL + (long long)extra * (long long)mesh->numVerts * 24LL + 4LL + (long long)albedoBytes;
+		if ( bytes > 32LL * 1024LL * 1024LL ) {
+			extra = 0;
+			albedoBytes = 0;
+		} else {
+			tail = (int)bytes;
+		}
+	}
+	payloadLen = 4 + 2 + nameLen + 12 + vertBytes + indexBytes + tail;
+	p = UE_Alloc( payloadLen );
 
 	if ( !p ) {
 		return NULL;
@@ -120,6 +142,29 @@ unsigned char *UE_PackMesh( const ueMesh_t *mesh, int *outLen ) {
 	for ( i = 0; i < mesh->numIndices; i++ ) {
 		UE_PutU32( w, mesh->indices[i] );
 		w += 4;
+	}
+	if ( tail > 0 ) {
+		UE_PutU32( w, (unsigned)extra );
+		w += 4;
+		for ( f = 1; f <= extra; f++ ) {
+			const float *xyz = mesh->animXyz + ( f * mesh->numVerts * 3 );
+			const float *nrm = mesh->animNrm + ( f * mesh->numVerts * 3 );
+			for ( i = 0; i < mesh->numVerts; i++ ) {
+				UE_PutF32( w + 0, xyz[i * 3 + 0] );
+				UE_PutF32( w + 4, xyz[i * 3 + 1] );
+				UE_PutF32( w + 8, xyz[i * 3 + 2] );
+				UE_PutF32( w + 12, nrm[i * 3 + 0] );
+				UE_PutF32( w + 16, nrm[i * 3 + 1] );
+				UE_PutF32( w + 20, nrm[i * 3 + 2] );
+				w += 24;
+			}
+		}
+		UE_PutU16( w, albedoBytes > 0 ? (unsigned)mesh->albedoW : 0 );
+		UE_PutU16( w + 2, albedoBytes > 0 ? (unsigned)mesh->albedoH : 0 );
+		w += 4;
+		if ( albedoBytes > 0 ) {
+			memcpy( w, mesh->albedo, (size_t)albedoBytes );
+		}
 	}
 	return UE_Finish( p, payloadLen, outLen );
 }
@@ -238,8 +283,17 @@ unsigned char *UE_PackFrame( const ueFrame_t *frame, int *outLen ) {
 void UE_FreeMesh( ueMesh_t *mesh ) {
 	free( mesh->verts );
 	free( mesh->indices );
+	free( mesh->animXyz );
+	free( mesh->animNrm );
+	free( mesh->albedo );
 	mesh->verts = NULL;
 	mesh->indices = NULL;
+	mesh->animXyz = NULL;
+	mesh->animNrm = NULL;
+	mesh->albedo = NULL;
 	mesh->numVerts = 0;
 	mesh->numIndices = 0;
+	mesh->animFrames = 0;
+	mesh->albedoW = 0;
+	mesh->albedoH = 0;
 }
