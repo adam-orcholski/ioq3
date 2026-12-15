@@ -66,6 +66,7 @@ static cvar_t *ue_projectCvar;
 static int ue_pictureLaunched;
 static int ue_connectMisses;
 static HANDLE ue_pictureProcess;
+static int ue_pictureQuit;
 #endif
 
 static refEntity_t ue_scene[MAX_REFENTITIES];
@@ -1871,9 +1872,30 @@ static void UE_RenderScene( const refdef_t *fd ) {
 	}
 }
 
+static void UE_QuitIfPictureClosed( void ) {
+#ifdef _WIN32
+	DWORD code;
+	if ( ue_pictureQuit || !ue_pictureProcess ) {
+		return;
+	}
+	if ( !GetExitCodeProcess( ue_pictureProcess, &code ) || code == STILL_ACTIVE ) {
+		return;
+	}
+	/* The Unreal window is the one the player closes. The SDL window is
+	   hidden, so this process would keep running after the picture is gone.
+	   quit removes the pid file. Killing the process here would not. */
+	ue_pictureQuit = 1;
+	ri.Printf( PRINT_ALL, "unreal picture closed\n" );
+	ri.Cmd_ExecuteText( EXEC_APPEND, "quit\n" );
+#else
+	(void)0;
+#endif
+}
+
 static void UE_BeginFrame( stereoFrame_t stereoFrame ) {
 	(void)stereoFrame;
 #ifdef _WIN32
+	UE_QuitIfPictureClosed();
 	UE_ReadInput();
 	UE_TryConnect();
 #endif

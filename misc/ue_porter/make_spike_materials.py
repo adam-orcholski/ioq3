@@ -196,6 +196,40 @@ def make_add_flame():
     finish(mat)
 
 
+def make_fog_distance():
+    # Opacity is how far the wall is, divided by fogparms depth.
+    # The cube stays hidden. This tints the view while the camera is inside.
+    mat = new_material("M_FogDistance")
+    mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
+    mat.set_editor_property("blendable_location", unreal.BlendableLocation.BL_SCENE_COLOR_AFTER_TONEMAPPING)
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    depth = expr(mat, unreal.MaterialExpressionSceneDepth, -700, 0)
+    scale = expr(mat, unreal.MaterialExpressionScalarParameter, -700, 160)
+    scale.set_editor_property("parameter_name", "Depth")
+    scale.set_editor_property("default_value", 4318.0)
+    div = expr(mat, unreal.MaterialExpressionDivide, -420, 40)
+    link(depth, "", div, "A")
+    link(scale, "", div, "B")
+    sat = expr(mat, unreal.MaterialExpressionSaturate, -200, 40)
+    link(div, "", sat, "Input")
+    plug(sat, "", unreal.MaterialProperty.MP_OPACITY)
+    plug(color_param(mat, -400, 220), "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat)
+
+
+def make_scroll(name, blend, speed_x, speed_y, disable_depth):
+    mat = new_material(name)
+    set_surface(mat, blend, unreal.MaterialShadingModel.MSM_UNLIT, disable_depth)
+    tex = albedo(mat, False, -600, 0)
+    pan = expr(mat, unreal.MaterialExpressionPanner, -900, 160)
+    pan.set_editor_property("speed_x", speed_x)
+    pan.set_editor_property("speed_y", speed_y)
+    link(pan, "", tex, "Coordinates")
+    plug(tex, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat)
+
+
 def make_fx_texture(name, blend):
     mat = new_material(name)
     set_surface(mat, blend, unreal.MaterialShadingModel.MSM_UNLIT, False)
@@ -234,6 +268,10 @@ def main():
     make_add_flame()
     make_fx_texture("M_FxTexAdd", unreal.BlendMode.BLEND_ADDITIVE)
     make_fx_texture("M_FxTexBlend", unreal.BlendMode.BLEND_TRANSLUCENT)
+    make_fog_distance()
+    make_scroll("M_SkyScroll", unreal.BlendMode.BLEND_OPAQUE, 0.02, 0.01, False)
+    make_scroll("M_ScrollBlend", unreal.BlendMode.BLEND_TRANSLUCENT, 0.08, 0.03, False)
+    make_scroll("M_ScrollAdd", unreal.BlendMode.BLEND_ADDITIVE, 0.08, 0.03, False)
     print("IMPORT spike materials")
 
 

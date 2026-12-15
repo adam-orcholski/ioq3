@@ -115,6 +115,14 @@ private:
 		FLinearColor Color = FLinearColor::White;
 	};
 
+	/* One fog brush. DepthCm is fogparms, in centimeters. */
+	struct FFogVolume
+	{
+		FBox Box;
+		FLinearColor Color = FLinearColor::White;
+		float DepthCm = 4000.f;
+	};
+
 	struct FSpikeQuad
 	{
 		float X = 0.f;
@@ -157,6 +165,8 @@ private:
 	void PlaceWorldCopy(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, const FSpikeEnt& Ent, int32& CacheFrame, int32& CacheOld, float& CacheLerp);
 	void PoseComponent(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, int32 Frame, int32 OldFrame, float Backlerp, int32& CacheFrame, int32& CacheOld, float& CacheLerp);
 	void ApplyFrame();
+	void DressPorter(ULevel* Level);
+	void ApplyFog();
 	void ApplyLights();
 	void ApplyFx();
 	UMaterialInterface* AddMaterialFor(int32 Handle);
@@ -256,6 +266,11 @@ private:
 	bool bUseFallbackWorld = false;
 	FString PorterMap;
 	ULevelStreamingDynamic* PorterStream = nullptr;
+	TArray<FFogVolume> FogVolumes;
+	bool bPorterDressed = false;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> FogMaterial;
 
 	UPROPERTY()
 	TArray<TObjectPtr<UTexture2D>> Images;

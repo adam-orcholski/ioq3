@@ -410,6 +410,8 @@ void ASpikeReceiver::BeginPlay()
 		AddWatch(Digits[i], '0' + i, '0' + i);
 	}
 	AddWatch(EKeys::SpaceBar, 32, ' ');
+	/* Console commands use this. The watch list is the only character path. */
+	AddWatch(EKeys::Slash, '/', '/');
 	AddWatch(EKeys::Tab, 9, 0);
 	AddWatch(EKeys::Enter, 13, 13);
 	AddWatch(EKeys::Escape, 27, 0);
@@ -1564,6 +1566,8 @@ void ASpikeReceiver::ShowPorterMap(const FString& BspName)
 	}
 	bHaveView = false;
 	bUseFallbackWorld = false;
+	bPorterDressed = false;
+	FogVolumes.Reset();
 	const FString Asset = FString::Printf(TEXT("/Game/Porter/%s_picture"), *Stem);
 	if (!FPackageName::DoesPackageExist(Asset))
 	{
@@ -1602,6 +1606,159 @@ void ASpikeReceiver::RevealPorter()
 	PorterStream->SetShouldBeVisible(true);
 	bPorterReady = true;
 	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: porter level %s shown"), *PorterMap);
+}
+
+static bool ScrollMaterialName(const FString& Name)
+{
+	const FString Lower = Name.ToLower();
+	return Lower.Contains(TEXT("liquid")) || Lower.Contains(TEXT("lava"))
+		|| Lower.Contains(TEXT("slime")) || Lower.Contains(TEXT("water"));
+}
+
+static UTexture* FirstTexture(UMaterialInterface* Mat)
+{
+	if (!Mat)
+	{
+		return nullptr;
+	}
+	TArray<UTexture*> Tex;
+	Mat->GetUsedTextures(Tex);
+	for (UTexture* Item : Tex)
+	{
+		if (Item)
+		{
+			return Item;
+		}
+	}
+	return nullptr;
+}
+
+void ASpikeReceiver::DressPorter(ULevel* Level)
+{
+	if (!Level || bPorterDressed)
+	{
+		return;
+	}
+	bPorterDressed = true;
+	FogVolumes.Reset();
+	int32 Scrolled = 0;
+	for (AActor* Actor : Level->Actors)
+	{
+		if (!Actor)
+		{
+			continue;
+		}
+		const FString Label = Actor->GetActorNameOrLabel();
+		UStaticMeshComponent* Mesh = Actor->FindComponentByClass<UStaticMeshComponent>();
+		if (!Mesh)
+		{
+			continue;
+		}
+		if (Label == TEXT("sky"))
+		{
+			for (int32 Slot = 0; Slot < Mesh->GetNumMaterials(); Slot++)
+			{
+				UMaterialInstanceDynamic* Mid = SpikeTex(this, TEXT("/Game/Spike/M_SkyScroll.M_SkyScroll"), FirstTexture(Mesh->GetMaterial(Slot)));
+				if (Mid)
+				{
+					Mesh->SetMaterial(Slot, Mid);
+					ModelMaterials.Add(Mid);
+				}
+			}
+			continue;
+		}
+		if (Label.StartsWith(TEXT("fog")) && Label.Len() > 3 && Label.RightChop(3).IsNumeric())
+		{
+			FVector Origin = FVector::ZeroVector;
+			FVector Extent = FVector::ZeroVector;
+			Actor->GetActorBounds(false, Origin, Extent);
+			FFogVolume Volume;
+			Volume.Box = FBox(Origin - Extent, Origin + Extent);
+			Volume.Color = FLinearColor(0.7f, 0.7f, 0.7f);
+			Volume.DepthCm = 1700.f * 2.54f;
+			for (const FName& Tag : Actor->Tags)
+			{
+				const FString Text = Tag.ToString();
+				if (Text.StartsWith(TEXT("fogc:")))
+				{
+					TArray<FString> Parts;
+					Text.RightChop(5).ParseIntoArray(Parts, TEXT(","));
+					if (Parts.Num() == 3)
+					{
+						Volume.Color = FLinearColor(FCString::Atof(*Parts[0]), FCString::Atof(*Parts[1]), FCString::Atof(*Parts[2]));
+					}
+				}
+				else if (Text.StartsWith(TEXT("fogd:")))
+				{
+					Volume.DepthCm = FCString::Atof(*Text.RightChop(5));
+				}
+			}
+			FogVolumes.Add(Volume);
+			Mesh->SetVisibility(false);
+			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: fog %s depth %.0f"), *Label, Volume.DepthCm);
+			continue;
+		}
+		if (!Label.Contains(TEXT("_blend")))
+		{
+			continue;
+		}
+		for (int32 Slot = 0; Slot < Mesh->GetNumMaterials(); Slot++)
+		{
+			UMaterialInterface* Src = Mesh->GetMaterial(Slot);
+			if (!Src || !ScrollMaterialName(Src->GetName()))
+			{
+				continue;
+			}
+			const TCHAR* Parent = Src->GetBlendMode() == BLEND_Additive
+				? TEXT("/Game/Spike/M_ScrollAdd.M_ScrollAdd")
+				: TEXT("/Game/Spike/M_ScrollBlend.M_ScrollBlend");
+			UMaterialInstanceDynamic* Mid = SpikeTex(this, Parent, FirstTexture(Src));
+			if (!Mid)
+			{
+				continue;
+			}
+			Mesh->SetMaterial(Slot, Mid);
+			ModelMaterials.Add(Mid);
+			Scrolled++;
+		}
+	}
+	if (FogVolumes.Num() > 0 && Camera && !FogMaterial)
+	{
+		if (UMaterialInterface* Base = SpikeMat(TEXT("/Game/Spike/M_FogDistance.M_FogDistance")))
+		{
+			FogMaterial = UMaterialInstanceDynamic::Create(Base, this);
+			Camera->PostProcessSettings.AddBlendable(FogMaterial, 0.f);
+		}
+	}
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: dressed fog %d scroll %d"), FogVolumes.Num(), Scrolled);
+}
+
+void ASpikeReceiver::ApplyFog()
+{
+	if (!Camera || !FogMaterial)
+	{
+		return;
+	}
+	float Weight = 0.f;
+	const FVector View = Camera->GetComponentLocation();
+	for (const FFogVolume& Volume : FogVolumes)
+	{
+		if (!Volume.Box.IsInside(View))
+		{
+			continue;
+		}
+		FogMaterial->SetVectorParameterValue(TEXT("Color"), Volume.Color);
+		FogMaterial->SetScalarParameterValue(TEXT("Depth"), FMath::Max(Volume.DepthCm, 1.f));
+		Weight = 1.f;
+		break;
+	}
+	for (FWeightedBlendable& Item : Camera->PostProcessSettings.WeightedBlendables.Array)
+	{
+		if (Item.Object == FogMaterial)
+		{
+			Item.Weight = Weight;
+		}
+	}
 }
 
 void ASpikeReceiver::UpdatePorterLevel()
@@ -1710,6 +1867,7 @@ void ASpikeReceiver::UpdatePorterLevel()
 		SkyLight->MarkRenderStateDirty();
 		break;
 	}
+	DressPorter(Level);
 	bPorterLoaded = true;
 	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: porter level %s loaded, hid %d movers"), *PorterMap, Hidden);
 }
@@ -1909,6 +2067,7 @@ void ASpikeReceiver::ApplyFrame()
 		Camera->SetWorldLocation(CamOrigin);
 		Camera->SetWorldRotation(ViewRotation);
 		Camera->SetFieldOfView(FovX);
+		ApplyFog();
 	}
 	if (APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr)
 	{
@@ -2099,6 +2258,10 @@ void ASpikeReceiver::SendInput()
 			if (bShiftDown && Code >= 'a' && Code <= 'z')
 			{
 				Code = Code - 'a' + 'A';
+			}
+			else if (bShiftDown && Code == '/')
+			{
+				Code = '?';
 			}
 			SendChar(Code);
 		}
