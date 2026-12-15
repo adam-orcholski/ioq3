@@ -29,7 +29,11 @@ When the model animates or has an albedo, a tail follows the indices:
 u32 extraFrames, then that many frames of xyz and normal floats (same
 layout as the vertex block, without st), then u16 width, u16 height, then
 width*height*4 RGBA bytes. extraFrames is the count after frame 0. Width
-0 means there is no albedo. An older picture stops after the indices.
+0 means there is no albedo. When the model has more than one surface, a
+part list follows that albedo: u16 count, u16 unused, then count records
+of u32 firstIndex, u32 numIndices, u32 flags (1 means additive), u16 width,
+u16 height, and that many RGBA bytes. Width 0 uses the mesh albedo. An
+older picture stops after the indices.
 
 A frame may continue after the lights with u16 effect count, then that
 many 40-byte records: u16 kind, u16 unused, four color bytes, f32 radius,
@@ -75,6 +79,17 @@ typedef struct ueVertex_s {
 	float	normal[3];
 } ueVertex_t;
 
+#define UE_MAX_PARTS	8
+
+typedef struct ueMeshPart_s {
+	int		firstIndex;
+	int		numIndices;
+	int		additive;	/* 1: blendfunc add. The body stays opaque. */
+	int		texW;
+	int		texH;
+	unsigned char	*rgba;
+} ueMeshPart_t;
+
 typedef struct ueMesh_s {
 	char		name[UE_NAME_MAX];
 	int		numVerts;
@@ -91,6 +106,9 @@ typedef struct ueMesh_s {
 	int		albedoW;
 	int		albedoH;
 	unsigned char	*albedo;
+	/* 0 keeps the single albedo. A projectile with a separate flame uses parts. */
+	int		numParts;
+	ueMeshPart_t	parts[UE_MAX_PARTS];
 } ueMesh_t;
 
 typedef struct ueDrawEnt_s {

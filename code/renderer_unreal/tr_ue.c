@@ -1333,6 +1333,139 @@ static void UE_AttachPlayerSkin( ueMesh_t *mesh, const ueMd3Surf_t *surfs, int n
 	UE_TakeAlbedo( mesh, pic, w, h );
 }
 
+static int UE_IsOne( const char *s ) {
+	return !Q_stricmp( s, "GL_ONE" ) || !Q_stricmp( s, "one" );
+}
+
+static int UE_IsSrcAlpha( const char *s ) {
+	return !Q_stricmp( s, "GL_SRC_ALPHA" ) || !Q_stricmp( s, "src_alpha" );
+}
+
+/* Flame cards on the rocket are blendfunc add. The body is not. */
+static int UE_ShaderIsAdditive( const char *shaderName ) {
+	const char *p;
+	const char *end;
+	char tok[128];
+	char name[128];
+	int additive = 0;
+	if ( !shaderName || !shaderName[0] ) {
+		return 0;
+	}
+	UE_LoadShaderScripts();
+	if ( !ue_shaderText ) {
+		return 0;
+	}
+	p = ue_shaderText;
+	end = ue_shaderText + ue_shaderTextLen;
+	while ( p < end && !additive ) {
+		int depth;
+		int match;
+		p = UE_Lex( p, end, tok, sizeof( tok ) );
+		if ( !tok[0] ) {
+			break;
+		}
+		if ( tok[0] == '{' || tok[0] == '}' ) {
+			continue;
+		}
+		Q_strncpyz( name, tok, sizeof( name ) );
+		p = UE_Lex( p, end, tok, sizeof( tok ) );
+		if ( tok[0] != '{' ) {
+			continue;
+		}
+		depth = 1;
+		match = !Q_stricmp( name, shaderName );
+		while ( p < end && depth > 0 ) {
+			p = UE_Lex( p, end, tok, sizeof( tok ) );
+			if ( !tok[0] ) {
+				break;
+			}
+			if ( tok[0] == '{' ) {
+				depth++;
+				continue;
+			}
+			if ( tok[0] == '}' ) {
+				depth--;
+				continue;
+			}
+			if ( !match || Q_stricmp( tok, "blendfunc" ) ) {
+				continue;
+			}
+			p = UE_Lex( p, end, tok, sizeof( tok ) );
+			if ( !Q_stricmp( tok, "add" ) || !Q_stricmp( tok, "GL_add" ) ) {
+				additive = 1;
+			} else {
+				char src[64];
+				Q_strncpyz( src, tok, sizeof( src ) );
+				p = UE_Lex( p, end, tok, sizeof( tok ) );
+				if ( ( UE_IsOne( src ) && UE_IsOne( tok ) ) || ( UE_IsSrcAlpha( src ) && UE_IsOne( tok ) ) ) {
+					additive = 1;
+				}
+			}
+		}
+	}
+	return additive;
+}
+
+static void UE_CopyPartImage( ueMeshPart_t *part, byte *pic, int w, int h ) {
+	int bytes;
+	if ( !pic || w < 1 || h < 1 || w > 2048 || h > 2048 ) {
+		if ( pic ) {
+			ri.Free( pic );
+		}
+		return;
+	}
+	bytes = w * h * 4;
+	part->rgba = (unsigned char *)malloc( (size_t)bytes );
+	if ( !part->rgba ) {
+		ri.Free( pic );
+		return;
+	}
+	memcpy( part->rgba, pic, (size_t)bytes );
+	part->texW = w;
+	part->texH = h;
+	ri.Free( pic );
+}
+
+/* One material for the whole MD3 paints the rocket flame with the body.
+   Keep each surface, and mark the add blends so the picture does not draw
+   those cards as solid metal. */
+static void UE_AttachSurfaceParts( ueMesh_t *mesh, const ueMd3Surf_t *surfs, int numSurfs ) {
+	int i;
+	int additive = 0;
+	int differ = 0;
+	if ( numSurfs < 2 ) {
+		return;
+	}
+	for ( i = 0; i < numSurfs; i++ ) {
+		if ( UE_ShaderIsAdditive( surfs[i].shader ) ) {
+			additive = 1;
+		}
+		if ( Q_stricmp( surfs[i].shader, surfs[0].shader ) ) {
+			differ = 1;
+		}
+	}
+	if ( !additive && !differ ) {
+		return;
+	}
+	for ( i = 0; i < numSurfs && mesh->numParts < UE_MAX_PARTS; i++ ) {
+		ueMeshPart_t *part;
+		int w = 0;
+		int h = 0;
+		byte *pic;
+		if ( surfs[i].numIndices < 3 ) {
+			continue;
+		}
+		part = &mesh->parts[mesh->numParts];
+		memset( part, 0, sizeof( *part ) );
+		part->firstIndex = surfs[i].firstIndex;
+		part->numIndices = surfs[i].numIndices;
+		part->additive = UE_ShaderIsAdditive( surfs[i].shader );
+		pic = UE_ImageForName( surfs[i].shader, &w, &h );
+		UE_CopyPartImage( part, pic, w, h );
+		mesh->numParts++;
+	}
+}
+
 static void UE_AttachWeaponImage( ueMesh_t *mesh, const ueMd3Surf_t *surfs, int numSurfs ) {
 	int i;
 	int best = -1;
@@ -1445,6 +1578,15 @@ static qhandle_t UE_RegisterModelReal( const char *name ) {
 			UE_AttachPlayerSkin( &mesh, surfs, numSurfs );
 		} else {
 			UE_AttachWeaponImage( &mesh, surfs, numSurfs );
+			UE_AttachSurfaceParts( &mesh, surfs, numSurfs );
+		}
+		if ( mesh.numParts > 0 ) {
+			int add = 0;
+			int p;
+			for ( p = 0; p < mesh.numParts; p++ ) {
+				add += mesh.parts[p].additive ? 1 : 0;
+			}
+			ri.Printf( PRINT_ALL, "unreal spike: %s parts %d additive %d\n", name, mesh.numParts, add );
 		}
 		m->pose = pose;
 		UE_StoreMesh( m, &mesh );
@@ -1598,10 +1740,8 @@ static void UE_RenderScene( const refdef_t *fd ) {
 		if ( ent->reType != RT_MODEL ) {
 			continue;
 		}
-		/* Mirror-only bodies would surround the camera. View weapons are sent. */
-		if ( ent->renderfx & RF_THIRD_PERSON ) {
-			continue;
-		}
+		/* First-person bodies used to be dropped. The picture hides them
+		   and keeps the shadow, so the player still darkens the floor. */
 		model = UE_ByHandle( ent->hModel );
 		if ( !model || !model->hasMesh ) {
 			continue;

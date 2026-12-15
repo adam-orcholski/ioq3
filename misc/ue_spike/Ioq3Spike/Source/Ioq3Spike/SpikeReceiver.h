@@ -45,6 +45,19 @@ private:
 		float Lerp = -1.f;
 	};
 
+	/* One MD3 surface. Additive parts are the rocket flame, not the body. */
+	struct FMeshPart
+	{
+		int32 FirstIndex = 0;
+		int32 NumIndices = 0;
+		bool bAdditive = false;
+		TArray<uint8> Rgba;
+		int32 TexW = 0;
+		int32 TexH = 0;
+		UMaterialInterface* Material = nullptr;
+		UMaterialInterface* ViewMaterial = nullptr;
+	};
+
 	struct FSpikeMesh
 	{
 		FString Name;
@@ -56,6 +69,7 @@ private:
 		TArray<FVector> FramePos;
 		TArray<FVector> FrameNrm;
 		TArray<uint8> Albedo;
+		TArray<FMeshPart> Parts;
 		int32 NumAnimFrames = 1;
 		int32 AlbedoW = 0;
 		int32 AlbedoH = 0;
@@ -137,6 +151,7 @@ private:
 	void Poll();
 	void Consume(const uint8* Data, int32 Len);
 	void BuildMesh(FSpikeMesh& Mesh);
+	void FillPartSections(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, bool bView);
 	void EnsureViewComponent(FSpikeMesh& Mesh);
 	UProceduralMeshComponent* EnsureWorldCopy(FSpikeMesh& Mesh, int32 Index);
 	void PlaceWorldCopy(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, const FSpikeEnt& Ent, int32& CacheFrame, int32& CacheOld, float& CacheLerp);

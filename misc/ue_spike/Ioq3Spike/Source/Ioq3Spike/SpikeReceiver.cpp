@@ -17,6 +17,7 @@
 #include "NiagaraComponent.h"
 #include "NiagaraSystem.h"
 #include "Materials/MaterialExpressionComponentMask.h"
+#include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionMultiply.h"
@@ -33,6 +34,7 @@
 namespace
 {
 	constexpr int32 SpikePort = 27971;
+	constexpr int32 RfThirdPerson = 0x0002;
 	constexpr int32 RfFirstPerson = 0x0004;
 	constexpr uint32 MsgHello = 1;
 	constexpr uint32 MsgMesh = 2;
@@ -269,9 +271,31 @@ namespace
 		Material->SetShadingModel(MSM_Unlit);
 		Material->TwoSided = true;
 		Material->bDisableDepthTest = false;
+		/* Model flames are jpegs. The dim skirt is a disc much wider than the
+		   rocket, so the glow sits off the body. Keep the hot core. */
+		UMaterialExpressionCustom* Core = nullptr;
+		if (!bLinear)
+		{
+			Core = NewObject<UMaterialExpressionCustom>(Material);
+			Core->Description = TEXT("flame core");
+			Core->OutputType = CMOT_Float3;
+			Core->Code = TEXT("float3 c = Tex;\nfloat m = max(c.r, max(c.g, c.b));\nfloat k = smoothstep(0.25, 0.55, m);\nreturn c * k;\n");
+			FCustomInput& In = Core->Inputs.AddDefaulted_GetRef();
+			In.InputName = TEXT("Tex");
+			Core->Material = Material;
+			Material->GetExpressionCollection().AddExpression(Core);
+			In.Input.Connect(0, Sample);
+		}
 		if (UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData())
 		{
-			EditorData->EmissiveColor.Connect(0, Sample);
+			if (Core)
+			{
+				EditorData->EmissiveColor.Connect(0, Core);
+			}
+			else
+			{
+				EditorData->EmissiveColor.Connect(0, Sample);
+			}
 		}
 		Material->UpdateCachedExpressionData();
 		Material->ForceRecompileForRendering();
@@ -762,6 +786,62 @@ UMaterialInterface* ASpikeReceiver::FxMaterialFor(int32 Handle, bool bBlend)
 	return Material;
 }
 
+void ASpikeReceiver::FillPartSections(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, bool bView)
+{
+	if (!Comp)
+	{
+		return;
+	}
+	Comp->ClearAllMeshSections();
+	TArray<FProcMeshTangent> Tangents;
+	int32 Section = 0;
+	for (const FMeshPart& Part : Mesh.Parts)
+	{
+		UMaterialInterface* Mat = bView && Part.ViewMaterial ? Part.ViewMaterial : Part.Material;
+		if (Part.bAdditive && !Mat)
+		{
+			continue;
+		}
+		TArray<int32> Remap;
+		Remap.Init(-1, Mesh.Vertices.Num());
+		TArray<FVector> V;
+		TArray<FVector> N;
+		TArray<FVector2D> UV;
+		TArray<FLinearColor> C;
+		TArray<int32> I;
+		const int32 Last = FMath::Min(Part.FirstIndex + Part.NumIndices, Mesh.Indices.Num());
+		for (int32 k = Part.FirstIndex; k < Last; k++)
+		{
+			const int32 Old = Mesh.Indices[k];
+			if (!Mesh.Vertices.IsValidIndex(Old))
+			{
+				continue;
+			}
+			int32 New = Remap[Old];
+			if (New < 0)
+			{
+				New = V.Num();
+				Remap[Old] = New;
+				V.Add(Mesh.Vertices[Old]);
+				N.Add(Mesh.Normals.IsValidIndex(Old) ? Mesh.Normals[Old] : FVector::UpVector);
+				UV.Add(Mesh.UVs.IsValidIndex(Old) ? Mesh.UVs[Old] : FVector2D::ZeroVector);
+				C.Add(FLinearColor::White);
+			}
+			I.Add(New);
+		}
+		if (I.Num() < 3)
+		{
+			continue;
+		}
+		Comp->CreateMeshSection_LinearColor(Section, V, I, N, UV, C, Tangents, false);
+		if (Mat)
+		{
+			Comp->SetMaterial(Section, Mat);
+		}
+		Section++;
+	}
+}
+
 void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 {
 	if (Mesh.ViewComponent)
@@ -809,6 +889,38 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 		Mesh.Colors.Init(FLinearColor::White, Mesh.Vertices.Num());
 		Mesh.Albedo.Empty();
 	}
+	for (FMeshPart& Part : Mesh.Parts)
+	{
+		if (Part.TexW > 0 && Part.TexH > 0 && Part.Rgba.Num() == Part.TexW * Part.TexH * 4)
+		{
+			UTexture2D* Tex = MakeModelTexture(this, Part.TexW, Part.TexH, Part.Rgba.GetData());
+			if (Tex)
+			{
+				ModelTextures.Add(Tex);
+				UMaterial* Mat = Part.bAdditive
+					? MakeAddTextureMaterial(this, MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikePartAdd")), Tex, false)
+					: MakeSkinMaterial(this, MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikePartSkin")), Tex);
+				ModelMaterials.Add(Mat);
+				Part.Material = Mat;
+				if (Part.bAdditive)
+				{
+					Part.ViewMaterial = Mat;
+				}
+				else
+				{
+					UMaterial* View = MakeTexturedViewMaterial(this, MakeUniqueObjectName(this, UMaterial::StaticClass(), TEXT("SpikePartView")), Tex);
+					ModelMaterials.Add(View);
+					Part.ViewMaterial = View;
+				}
+			}
+		}
+		Part.Rgba.Empty();
+		if (!Part.Material && !Part.bAdditive)
+		{
+			Part.Material = Mesh.SkinMaterial;
+			Part.ViewMaterial = Mesh.ViewSkinMaterial;
+		}
+	}
 	if (!Mesh.SkinMaterial)
 	{
 		const bool bDoor = Mesh.Name.StartsWith(TEXT("*")) && Mesh.Name != TEXT("*0");
@@ -850,10 +962,18 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 	{
 		Mat = PlayerMaterial.Get();
 	}
-	Mesh.Component->CreateMeshSection_LinearColor(0, Mesh.Vertices, Mesh.Indices, Mesh.Normals, Mesh.UVs, Mesh.Colors, Tangents, false);
-	if (Mat)
+	Mesh.Component->ClearAllMeshSections();
+	if (Mesh.Parts.Num() > 0)
 	{
-		Mesh.Component->SetMaterial(0, Mat);
+		FillPartSections(Mesh, Mesh.Component, false);
+	}
+	else
+	{
+		Mesh.Component->CreateMeshSection_LinearColor(0, Mesh.Vertices, Mesh.Indices, Mesh.Normals, Mesh.UVs, Mesh.Colors, Tangents, false);
+		if (Mat)
+		{
+			Mesh.Component->SetMaterial(0, Mat);
+		}
 	}
 	Mesh.WorldFrame = -1;
 	Mesh.WorldOld = -1;
@@ -894,25 +1014,32 @@ void ASpikeReceiver::EnsureViewComponent(FSpikeMesh& Mesh)
 	{
 		Colors.Init(FLinearColor(0.72f, 0.62f, 0.42f), Mesh.Vertices.Num());
 	}
-	Mesh.ViewComponent->CreateMeshSection_LinearColor(0, Mesh.Vertices, Mesh.Indices, Mesh.Normals, Mesh.UVs, Colors, Tangents, false);
-	UMaterialInterface* ViewMat = nullptr;
-	if (IsSparkModel(Mesh.Name) && Mesh.AddMaterial)
+	if (Mesh.Parts.Num() > 0)
 	{
-		ViewMat = Mesh.AddMaterial;
+		FillPartSections(Mesh, Mesh.ViewComponent, true);
 	}
 	else
 	{
-		ViewMat = Mesh.ViewSkinMaterial;
+		Mesh.ViewComponent->CreateMeshSection_LinearColor(0, Mesh.Vertices, Mesh.Indices, Mesh.Normals, Mesh.UVs, Colors, Tangents, false);
+		UMaterialInterface* ViewMat = nullptr;
+		if (IsSparkModel(Mesh.Name) && Mesh.AddMaterial)
+		{
+			ViewMat = Mesh.AddMaterial;
+		}
+		else
+		{
+			ViewMat = Mesh.ViewSkinMaterial;
+		}
+		if (!ViewMat)
+		{
+			ViewMat = ViewWeaponMaterial.Get();
+		}
+		if (!ViewMat)
+		{
+			ViewMat = PlayerMaterial.Get();
+		}
+		Mesh.ViewComponent->SetMaterial(0, ViewMat);
 	}
-	if (!ViewMat)
-	{
-		ViewMat = ViewWeaponMaterial.Get();
-	}
-	if (!ViewMat)
-	{
-		ViewMat = PlayerMaterial.Get();
-	}
-	Mesh.ViewComponent->SetMaterial(0, ViewMat);
 	Mesh.ViewComponent->SetTranslucentSortPriority(100);
 	Mesh.ViewComponent->SetVisibility(false);
 	Mesh.ViewComponent->SetCastShadow(false);
@@ -934,10 +1061,17 @@ UProceduralMeshComponent* ASpikeReceiver::EnsureWorldCopy(FSpikeMesh& Mesh, int3
 		Copy.Component->SetCastShadow(false);
 		Copy.Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		TArray<FProcMeshTangent> Tangents;
-		Copy.Component->CreateMeshSection_LinearColor(0, Mesh.Vertices, Mesh.Indices, Mesh.Normals, Mesh.UVs, Mesh.Colors, Tangents, false);
-		if (Mesh.Component && Mesh.Component->GetMaterial(0))
+		if (Mesh.Parts.Num() > 0)
 		{
-			Copy.Component->SetMaterial(0, Mesh.Component->GetMaterial(0));
+			FillPartSections(Mesh, Copy.Component, false);
+		}
+		else
+		{
+			Copy.Component->CreateMeshSection_LinearColor(0, Mesh.Vertices, Mesh.Indices, Mesh.Normals, Mesh.UVs, Mesh.Colors, Tangents, false);
+			if (Mesh.Component && Mesh.Component->GetMaterial(0))
+			{
+				Copy.Component->SetMaterial(0, Mesh.Component->GetMaterial(0));
+			}
 		}
 		Copy.Component->SetVisibility(false);
 		Mesh.Copies.Add(Copy);
@@ -951,8 +1085,25 @@ void ASpikeReceiver::PlaceWorldCopy(FSpikeMesh& Mesh, UProceduralMeshComponent* 
 	{
 		return;
 	}
-	Comp->SetVisibility(true);
-	Comp->SetCastShadow(false);
+	/* The view gun stays shadowless. A rocket's flame card is a huge disc,
+	   so a mesh with an additive part does not cast. The first-person body
+	   is hidden and still casts, or the player has no shadow. */
+	bool bCast = !IsSparkModel(Mesh.Name);
+	if (bCast)
+	{
+		for (const FMeshPart& Part : Mesh.Parts)
+		{
+			if (Part.bAdditive)
+			{
+				bCast = false;
+				break;
+			}
+		}
+	}
+	const bool bShadowOnly = bCast && (Ent.RenderFx & RfThirdPerson) != 0;
+	Comp->SetCastHiddenShadow(bShadowOnly);
+	Comp->SetCastShadow(bCast);
+	Comp->SetVisibility(!bShadowOnly);
 	Comp->SetWorldTransform(FTransform(EntityMatrix(Ent)));
 	if (IsSparkModel(Mesh.Name))
 	{
@@ -972,7 +1123,9 @@ void ASpikeReceiver::PlaceWorldCopy(FSpikeMesh& Mesh, UProceduralMeshComponent* 
 void ASpikeReceiver::PoseComponent(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, int32 Frame, int32 OldFrame, float Backlerp, int32& CacheFrame, int32& CacheOld, float& CacheLerp)
 {
 	const int32 Count = Mesh.Vertices.Num();
-	if (!Comp || Count < 1 || Mesh.NumAnimFrames < 2)
+	/* A split model keeps each surface in its own section. Posing section 0
+	   with the whole vertex list would smash the body into the flame. */
+	if (!Comp || Count < 1 || Mesh.NumAnimFrames < 2 || Mesh.Parts.Num() > 0)
 	{
 		return;
 	}
@@ -1103,6 +1256,7 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 		Slot->FramePos.Reset();
 		Slot->FrameNrm.Reset();
 		Slot->Albedo.Reset();
+		Slot->Parts.Reset();
 		Slot->NumAnimFrames = 1;
 		Slot->AlbedoW = 0;
 		Slot->AlbedoH = 0;
@@ -1172,6 +1326,7 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 				}
 				const uint16 TexW = ReadU16(P, End, Ok);
 				const uint16 TexH = ReadU16(P, End, Ok);
+				bool bTexDone = TexW == 0;
 				if (Ok && TexW > 0 && TexH > 0 && TexW <= 2048 && TexH <= 2048)
 				{
 					const int64 TexBytes = (int64)TexW * (int64)TexH * 4;
@@ -1180,6 +1335,57 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 						Slot->AlbedoW = (int32)TexW;
 						Slot->AlbedoH = (int32)TexH;
 						Slot->Albedo.Append(P, (int32)TexBytes);
+						P += TexBytes;
+						bTexDone = true;
+					}
+				}
+				/* Surfaces after the albedo. The flame is its own additive part. */
+				if (bTexDone && Ok && P + 4 <= End)
+				{
+					const uint16 PartCount = ReadU16(P, End, Ok);
+					(void)ReadU16(P, End, Ok);
+					if (!Ok || PartCount > 8)
+					{
+						Slot->Parts.Reset();
+					}
+					else
+					{
+						for (uint16 PartIndex = 0; PartIndex < PartCount && Ok; PartIndex++)
+						{
+							if (P + 16 > End)
+							{
+								Ok = false;
+								break;
+							}
+							FMeshPart Part;
+							Part.FirstIndex = (int32)ReadU32(P, End, Ok);
+							Part.NumIndices = (int32)ReadU32(P, End, Ok);
+							Part.bAdditive = ReadU32(P, End, Ok) != 0;
+							Part.TexW = (int32)ReadU16(P, End, Ok);
+							Part.TexH = (int32)ReadU16(P, End, Ok);
+							if (!Ok || Part.NumIndices < 3 || Part.TexW < 0 || Part.TexH < 0 || Part.TexW > 2048 || Part.TexH > 2048)
+							{
+								Ok = false;
+								break;
+							}
+							if (Part.TexW > 0 && Part.TexH > 0)
+							{
+								const int64 PartBytes = (int64)Part.TexW * (int64)Part.TexH * 4;
+								if (P + PartBytes > End)
+								{
+									Ok = false;
+									break;
+								}
+								Part.Rgba.Append(P, (int32)PartBytes);
+								P += PartBytes;
+							}
+							Slot->Parts.Add(MoveTemp(Part));
+						}
+						if (!Ok)
+						{
+							Slot->Parts.Reset();
+							Ok = true;
+						}
 					}
 				}
 				if (Ok && Extra > 0)
@@ -1191,8 +1397,8 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 		if (Ok)
 		{
 			BuildMesh(*Slot);
-			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: mesh %s  %d verts frames %d tex %dx%d"),
-				*Name, Slot->Vertices.Num(), Slot->NumAnimFrames, Slot->AlbedoW, Slot->AlbedoH);
+			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: mesh %s  %d verts frames %d tex %dx%d parts %d"),
+				*Name, Slot->Vertices.Num(), Slot->NumAnimFrames, Slot->AlbedoW, Slot->AlbedoH, Slot->Parts.Num());
 		}
 		return;
 	}
@@ -1666,13 +1872,30 @@ void ASpikeReceiver::UpdatePorterLevel()
 		{
 			bHasSky = true;
 		}
+		/* Two directionals with the same priority print an orange warning
+		   over the picture. The hall fill wins for fog and translucency.
+		   Opaque surfaces still take both lights. */
+		if (Label == TEXT("ioq3_fill"))
+		{
+			if (UDirectionalLightComponent* Fill = Actor->FindComponentByClass<UDirectionalLightComponent>())
+			{
+				Fill->SetForwardShadingPriority(1);
+				/* Horizontal. It misses floors, so it is not the shadow light. */
+				Fill->SetCastShadows(false);
+			}
+		}
 		/* Stair treads face up, so the horizontal hall fill misses them.
-		   The downward fill is what lights those tops and the floors. */
+		   The downward fill lights those tops and the floors, and it is the
+		   one shadow. The shell does not cast, so the ceiling does not
+		   black out the room. */
 		if (Label == TEXT("ioq3_fill_down"))
 		{
 			if (UDirectionalLightComponent* Down = Actor->FindComponentByClass<UDirectionalLightComponent>())
 			{
 				Down->SetIntensity(4.f);
+				Down->SetForwardShadingPriority(0);
+				Down->SetCastShadows(true);
+				Down->SetDynamicShadowDistanceMovableLight(16000.f);
 			}
 		}
 		if (ULightComponent* Lamp = Actor->FindComponentByClass<ULightComponent>())
@@ -1680,6 +1903,22 @@ void ASpikeReceiver::UpdatePorterLevel()
 			if (!Actor->FindComponentByClass<USkyLightComponent>())
 			{
 				Lamp->SetSpecularScale(0.f);
+			}
+		}
+		/* The sky dome wraps the map. If it casts, the fill paints the
+		   whole level in shadow. Fog and blends are not solid occluders.
+		   model0 is one closed shell, so a directional from infinity would
+		   leave every interior point in shadow. It only receives. */
+		if (Label == TEXT("sky") || Label.StartsWith(TEXT("fog")) || Label.Contains(TEXT("_blend")) || Label.StartsWith(TEXT("model0")))
+		{
+			TArray<UPrimitiveComponent*> Prims;
+			Actor->GetComponents<UPrimitiveComponent>(Prims);
+			for (UPrimitiveComponent* Prim : Prims)
+			{
+				if (Prim)
+				{
+					Prim->SetCastShadow(false);
+				}
 			}
 		}
 		if (Actor->ActorHasTag(TEXT("ioq3.inline")) || (Label.StartsWith(TEXT("model")) && !Label.StartsWith(TEXT("model0"))))
@@ -1848,6 +2087,7 @@ void ASpikeReceiver::ApplyFrame()
 		if (WorldHits.Num() < 1)
 		{
 			Mesh.Component->SetVisibility(false);
+			Mesh.Component->SetCastHiddenShadow(false);
 		}
 		for (int32 Hit = 0; Hit < WorldHits.Num(); Hit++)
 		{
@@ -1863,6 +2103,7 @@ void ASpikeReceiver::ApplyFrame()
 			if (Comp && Extra > 0)
 			{
 				Comp->SetVisibility(false);
+				Comp->SetCastHiddenShadow(false);
 			}
 		}
 		if (!bLoggedSarge && Mesh.Name.Contains(TEXT("sarge/lower")) && WorldHits.Num() >= 2)

@@ -81,12 +81,33 @@ unsigned char *UE_PackMap( const char *name, int *outLen ) {
 	return UE_Finish( p, payloadLen, outLen );
 }
 
+static int UE_PartTexBytes( const ueMeshPart_t *part ) {
+	if ( !part->rgba || part->texW < 1 || part->texH < 1 || part->texW > 2048 || part->texH > 2048 ) {
+		return 0;
+	}
+	return part->texW * part->texH * 4;
+}
+
+static int UE_PartBytes( const ueMesh_t *mesh ) {
+	int i;
+	int n;
+	if ( mesh->numParts < 1 ) {
+		return 0;
+	}
+	n = 4;
+	for ( i = 0; i < mesh->numParts && i < UE_MAX_PARTS; i++ ) {
+		n += 16 + UE_PartTexBytes( &mesh->parts[i] );
+	}
+	return n;
+}
+
 unsigned char *UE_PackMesh( const ueMesh_t *mesh, int *outLen ) {
 	int nameLen = UE_NameLen( mesh->name );
 	int vertBytes = mesh->numVerts * (int)sizeof( ueVertex_t );
 	int indexBytes = mesh->numIndices * (int)sizeof( unsigned );
 	int extra = 0;
 	int albedoBytes = 0;
+	int partBytes = 0;
 	int tail = 0;
 	int payloadLen;
 	unsigned char *p;
@@ -100,11 +121,13 @@ unsigned char *UE_PackMesh( const ueMesh_t *mesh, int *outLen ) {
 	if ( mesh->albedo && mesh->albedoW > 0 && mesh->albedoH > 0 && mesh->albedoW <= 2048 && mesh->albedoH <= 2048 ) {
 		albedoBytes = mesh->albedoW * mesh->albedoH * 4;
 	}
-	if ( extra > 0 || albedoBytes > 0 ) {
-		long long bytes = 4LL + (long long)extra * (long long)mesh->numVerts * 24LL + 4LL + (long long)albedoBytes;
+	partBytes = UE_PartBytes( mesh );
+	if ( extra > 0 || albedoBytes > 0 || partBytes > 0 ) {
+		long long bytes = 4LL + (long long)extra * (long long)mesh->numVerts * 24LL + 4LL + (long long)albedoBytes + (long long)partBytes;
 		if ( bytes > 32LL * 1024LL * 1024LL ) {
 			extra = 0;
 			albedoBytes = 0;
+			partBytes = 0;
 		} else {
 			tail = (int)bytes;
 		}
@@ -164,6 +187,33 @@ unsigned char *UE_PackMesh( const ueMesh_t *mesh, int *outLen ) {
 		w += 4;
 		if ( albedoBytes > 0 ) {
 			memcpy( w, mesh->albedo, (size_t)albedoBytes );
+			w += albedoBytes;
+		}
+		if ( partBytes > 0 ) {
+			int count = mesh->numParts;
+			if ( count > UE_MAX_PARTS ) {
+				count = UE_MAX_PARTS;
+			}
+			UE_PutU16( w, (unsigned)count );
+			UE_PutU16( w + 2, 0 );
+			w += 4;
+			for ( i = 0; i < count; i++ ) {
+				const ueMeshPart_t *part = &mesh->parts[i];
+				int texBytes = UE_PartTexBytes( part );
+				UE_PutU32( w, (unsigned)part->firstIndex );
+				w += 4;
+				UE_PutU32( w, (unsigned)part->numIndices );
+				w += 4;
+				UE_PutU32( w, part->additive ? 1u : 0u );
+				w += 4;
+				UE_PutU16( w, texBytes > 0 ? (unsigned)part->texW : 0 );
+				UE_PutU16( w + 2, texBytes > 0 ? (unsigned)part->texH : 0 );
+				w += 4;
+				if ( texBytes > 0 ) {
+					memcpy( w, part->rgba, (size_t)texBytes );
+					w += texBytes;
+				}
+			}
 		}
 	}
 	return UE_Finish( p, payloadLen, outLen );
@@ -283,11 +333,16 @@ unsigned char *UE_PackFrame( const ueFrame_t *frame, int *outLen ) {
 }
 
 void UE_FreeMesh( ueMesh_t *mesh ) {
+	int i;
 	free( mesh->verts );
 	free( mesh->indices );
 	free( mesh->animXyz );
 	free( mesh->animNrm );
 	free( mesh->albedo );
+	for ( i = 0; i < mesh->numParts && i < UE_MAX_PARTS; i++ ) {
+		free( mesh->parts[i].rgba );
+		mesh->parts[i].rgba = NULL;
+	}
 	mesh->verts = NULL;
 	mesh->indices = NULL;
 	mesh->animXyz = NULL;
@@ -298,4 +353,5 @@ void UE_FreeMesh( ueMesh_t *mesh ) {
 	mesh->animFrames = 0;
 	mesh->albedoW = 0;
 	mesh->albedoH = 0;
+	mesh->numParts = 0;
 }

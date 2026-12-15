@@ -759,7 +759,7 @@ static int PorterFactor( const char *token, const char *a, const char *b ) {
 	return !Q_stricmp( token, a ) || !Q_stricmp( token, b );
 }
 
-/* 2 additive, 1 any other blend, 0 not a blend keyword. */
+/* 2 additive, 1 see-through, 0 lightmap multiply or no blend. */
 static int PorterBlendRank( const char *a, const char *b ) {
 	if ( !a || !a[0] ) {
 		return 1;
@@ -767,11 +767,22 @@ static int PorterBlendRank( const char *a, const char *b ) {
 	if ( !Q_stricmp( a, "add" ) || !Q_stricmp( a, "GL_add" ) ) {
 		return 2;
 	}
-	if ( !Q_stricmp( a, "blend" ) || !Q_stricmp( a, "filter" ) ) {
+	if ( !Q_stricmp( a, "blend" ) ) {
 		return 1;
+	}
+	/* filter is lightmap * albedo (GL_DST_COLOR, GL_ZERO). The surface is
+	   solid. Quake uses the name "trans" here for nonsolid, not for alpha. */
+	if ( !Q_stricmp( a, "filter" ) ) {
+		return 0;
 	}
 	if ( !b || !b[0] ) {
 		return 1;
+	}
+	if ( PorterFactor( a, "GL_DST_COLOR", "dst_color" ) && PorterFactor( b, "GL_ZERO", "zero" ) ) {
+		return 0;
+	}
+	if ( PorterFactor( a, "GL_ZERO", "zero" ) && PorterFactor( b, "GL_SRC_COLOR", "src_color" ) ) {
+		return 0;
 	}
 	if ( PorterFactor( a, "GL_ONE", "one" ) && PorterFactor( b, "GL_ONE", "one" ) ) {
 		return 2;
@@ -934,6 +945,9 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 		int anim = 0;
 		int named = 0;
 		int hasFog = 0;
+		int sawAlpha = 0;
+		int sawFilter = 0;
+		int cover = 0;
 		float fogColor[3];
 		float fogDepth = 0;
 		tok = COM_ParseExt( &p, qtrue );
@@ -976,6 +990,10 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 				PorterArg( &p, &depth, arg, (int)sizeof( arg ) );
 				if ( !Q_stricmp( arg, "sky" ) ) {
 					rank = 3;
+				} else if ( !Q_stricmp( arg, "fog" ) || !Q_stricmp( arg, "water" ) ) {
+					/* Fog and water sheets stay see-through. A solid skin
+					   that only multiplies the lightmap does not. */
+					cover = 1;
 				}
 			} else if ( !Q_stricmp( key, "skyparms" ) ) {
 				rank = 3;
@@ -997,9 +1015,19 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 					PorterArg( &p, &depth, b, (int)sizeof( b ) );
 				}
 				blend = PorterBlendRank( a, b );
+				if ( blend == 0 ) {
+					sawFilter = 1;
+				}
 				if ( rank < 3 && blend > rank ) {
 					rank = blend;
 				}
+			} else if ( !Q_stricmp( key, "alphafunc" ) ) {
+				/* Cutout. A following lightmap filter must not turn the
+				   grate into an opaque card. alphaFunc with no blend stays
+				   opaque until a masked family exists. */
+				char arg[64];
+				PorterArg( &p, &depth, arg, (int)sizeof( arg ) );
+				sawAlpha = 1;
 			} else if ( !Q_stricmp( key, "map" ) || !Q_stricmp( key, "clampmap" ) ) {
 				char arg[96];
 				PorterArg( &p, &depth, arg, (int)sizeof( arg ) );
@@ -1070,6 +1098,12 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 		memset( &rec, 0, sizeof( rec ) );
 		Q_strncpyz( rec.name, name, sizeof( rec.name ) );
 		Q_strncpyz( rec.texture, texture, sizeof( rec.texture ) );
+		if ( cover && rank < 1 ) {
+			rank = 1;
+		}
+		if ( sawAlpha && sawFilter && rank < 1 ) {
+			rank = 1;
+		}
 		PorterRankFamily( rank, rec.family, (int)sizeof( rec.family ) );
 		PorterOddText( rec.odd, (int)sizeof( rec.odd ), deform, turb, anim );
 		rec.hasFog = hasFog;

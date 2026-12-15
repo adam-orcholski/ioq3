@@ -303,11 +303,13 @@ Estimates are one experienced person unless noted. They assume stock `baseq3` on
 
 **4. Stock set, 8 to 14 weeks of art on top of the batch convert. Not started.** Two artists land at the short end. Alignment overlay on every map, sun and fog, crack and silhouette fixes, view weapons, all 25 player models on the convert path, items and weapons. Exit criterion: the retail map list loads and a full match can be played on each.
 
-**5. Model remaster, optional, not started.** A few person-months of character work. Skeletal rebuild of the 25 players and the view weapons. Not required to prove the host. Do it after phase 4 so animation parity is judged against a picture that already matches.
+**5. Model remaster, optional, not started.** A few person-months of character work. Skeletal rebuild of the 25 players and the view weapons. Not required to prove the host. Do it after phase 4 so animation parity is judged against a picture that already matches. This is the player and view-weapon half of phase 7, under the same silhouette rules.
 
 **6. Team Arena, optional, not started.** Roughly half of phases 2 through 4 again. Same tools, new content. Missionpack shaders add a few families (the nailgun and the proxy effects). Budget a few weeks of importer fixes before the art pass.
 
-A single showcase map, stopped at phase 3, is a reasonable end if the question is "does this look worth it." The full retail set is phase 4.
+**7. Modern picture, after phase 4, not started.** AI and UE rebuild the visible map, the effects, the players, and the weapons. The BSP, the hidden brushes, and the game stay. A showcase map is the first exit. The retail set is the same pass repeated. See Phase 7.
+
+A single showcase map, stopped at phase 3, is a reasonable end if the question is "does this look worth it." The full retail set is phase 4. Phase 7 is the modern pass on a map that already plays.
 
 ## Phase 0
 
@@ -384,13 +386,41 @@ Not started. The 31-map glTF batch exists. Playing each retail map in the Unreal
 
 ## Phase 5
 
-Not started.
+Not started. The skeletal players and view weapons are the character half of phase 7.
 
 ## Phase 6
 
 Not started.
 
-Rough total for a faithful visual host of stock Arena, converted meshes, Lumen, old HUD: on the order of 8 to 12 person-months of engineering and technical art, plus 2 to 4 person-months of environment cleanup. A true model remaster is additional character art, not additional engine work.
+## Phase 7
+
+Not started. This pass starts after a map already plays in the picture. It does not change the game.
+
+The imported shell is the blockout. AI proposes the new surfaces, and UE is where they are assembled: materials, Nanite detail, Niagara, and lights. A person accepts a result only when the BSP overlay still matches. Generated textures and meshes that start from the retail map stay out of the repo, on the same rule as the other retail exports.
+
+Maps, lighting, and effects are Unreal work. Materials, decals, wear, Nanite surface detail, extra lights, and Niagara replacements for rails, plasma, smoke, and shells all sit on the imported faces. An AI texture or a Megascans or Fab surface goes straight onto those materials. A showcase map can look modern with the editor alone. Blender does not become part of the game either way. The BSP and the clip stay in ioquake3.
+
+Players and the view weapon are the meshes that want a DCC. Unreal can paint them, skin a simple mesh, and play the frames the client already sends. Sculpt, retopology, UVs, and weights come out better in Blender, then import as glTF. An AI mesh can skip Blender when the file is already a usable glTF. A person still checks that the player fills the 56-unit box and that the gun sits on `tag_weapon`.
+
+What gets rebuilt:
+
+- Maps. New albedo, normal, and roughness on the existing shells. Wear, decals, trim, and small props on those surfaces. Per-map lighting dressing on top of the imported lamps.
+- Effects. A modern look for rails, lightning, plasma, smoke, blood, shells, and sprites. Each one still uses the origin, old origin, radius, rotation, color, and shader the client already sent.
+- Players. New topology and materials for the 25 models, including the phase 5 skeleton when a mesh needs one. Skins stay material slots. Invisibility, quad, battle suit, and regen stay obvious.
+- Weapons and view weapons. New meshes and materials on the origins `cgame` already submits. The view weapon stays a foreground primitive.
+
+What stays:
+
+- The `.bsp` bytes and its checksum. Caulk, nodraw, clip, hint, areaportal, and trigger brushes are not redrawn and not given a visible stand-in.
+- Movement, hitscan, rockets, doors, platforms, teleporters, and triggers. They keep using that BSP. The Unreal level does not gain collision.
+- Sightlines and jumps. Added geometry sits inside the couple-of-units silhouette tolerance and does not cover a gap the BSP leaves open.
+- Effect positions. UE does not resimulate particles. A prettier rail is still the rail `cgame` spawned.
+- Gameplay lights. Muzzle flashes, rockets, and BFG trails stay unshadowed and additive at the Quake radius. Extra lights are dressing and must not hide those reads.
+- The protocol and the VM. This phase is content on the picture that phases 2 and 3 already feed.
+
+Exit criterion: play a match on the rebuilt map with the stock rules and the stock `.bsp`. Doors, jumps, teleporters, and shot endpoints match the unrebuild map. The overlay lists no silhouette break. The picture reads as a modern version of that map, including one player, one view weapon, and the common effects. One showcase map meets the exit. The other retail maps repeat the same check.
+
+Rough total for a faithful visual host of stock Arena, converted meshes, Lumen, old HUD: on the order of 8 to 12 person-months of engineering and technical art, plus 2 to 4 person-months of environment cleanup. A true model remaster is additional character art, not additional engine work. Phase 7 is further art on top of that host. AI shortens the texture and mesh iteration. The overlay check and the gameplay comparison stay a person's job, one map at a time.
 
 ## Risks
 
