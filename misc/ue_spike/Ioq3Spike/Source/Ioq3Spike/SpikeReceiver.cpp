@@ -1608,14 +1608,12 @@ void ASpikeReceiver::RevealPorter()
 	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: porter level %s shown"), *PorterMap);
 }
 
-static bool ScrollMaterialName(const FString& Name)
+static bool NameHas(const FString& Name, const TCHAR* Part)
 {
-	const FString Lower = Name.ToLower();
-	return Lower.Contains(TEXT("liquid")) || Lower.Contains(TEXT("lava"))
-		|| Lower.Contains(TEXT("slime")) || Lower.Contains(TEXT("water"));
+	return Name.ToLower().Contains(Part);
 }
 
-static UTexture* FirstTexture(UMaterialInterface* Mat)
+static UTexture* FirstTexture(const UMaterialInterface* Mat)
 {
 	if (!Mat)
 	{
@@ -1633,6 +1631,80 @@ static UTexture* FirstTexture(UMaterialInterface* Mat)
 	return nullptr;
 }
 
+static bool SlotNameHas(const UMaterialInterface* Mat, const TCHAR* Part)
+{
+	if (!Mat)
+	{
+		return false;
+	}
+	if (NameHas(Mat->GetName(), Part))
+	{
+		return true;
+	}
+	if (UTexture* Tex = FirstTexture(Mat))
+	{
+		return NameHas(Tex->GetName(), Part);
+	}
+	return false;
+}
+
+static bool ScrollMaterialName(const UMaterialInterface* Mat)
+{
+	return SlotNameHas(Mat, TEXT("liquid")) || SlotNameHas(Mat, TEXT("slime")) || SlotNameHas(Mat, TEXT("water"));
+}
+
+static bool FireSheet(const UMaterialInterface* Mat, float& Scale, float& Freq)
+{
+	if (SlotNameHas(Mat, TEXT("skullarch_b")))
+	{
+		Scale = 1.5f;
+		Freq = 5.6f;
+		return true;
+	}
+	if (SlotNameHas(Mat, TEXT("killblockgeomtrn")))
+	{
+		Scale = 2.f;
+		Freq = 1.6f;
+		return true;
+	}
+	if (SlotNameHas(Mat, TEXT("demon_block15fx")) || SlotNameHas(Mat, TEXT("largerblock3b_ow")))
+	{
+		Scale = 4.f;
+		Freq = 1.6f;
+		return true;
+	}
+	return false;
+}
+
+static bool FlameSlot(const UMaterialInterface* Mat)
+{
+	return SlotNameHas(Mat, TEXT("flame1")) || SlotNameHas(Mat, TEXT("flame2"));
+}
+
+static bool LoadSeries(UTexture** Out, int32 Count, const TCHAR* Prefix)
+{
+	for (int32 i = 0; i < Count; i++)
+	{
+		const FString Name = FString::Printf(TEXT("%s%d"), Prefix, i + 1);
+		Out[i] = LoadObject<UTexture>(nullptr, *FString::Printf(TEXT("/Game/Porter/Shared/%s.%s"), *Name, *Name));
+		if (!Out[i])
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+static void SetBannerWave(UMaterialInstanceDynamic* Mid, bool bTwoWaves)
+{
+	Mid->SetScalarParameterValue(TEXT("Amp1"), bTwoWaves ? 3.f : 0.f);
+	Mid->SetScalarParameterValue(TEXT("Freq1"), 0.2f);
+	Mid->SetScalarParameterValue(TEXT("Spread1"), 1.f / 30.f);
+	Mid->SetScalarParameterValue(TEXT("Amp2"), 3.f);
+	Mid->SetScalarParameterValue(TEXT("Freq2"), 0.7f);
+	Mid->SetScalarParameterValue(TEXT("Spread2"), 0.01f);
+}
+
 void ASpikeReceiver::DressPorter(ULevel* Level)
 {
 	if (!Level || bPorterDressed)
@@ -1642,6 +1714,16 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 	bPorterDressed = true;
 	FogVolumes.Reset();
 	int32 Scrolled = 0;
+	int32 Lava = 0;
+	int32 Banners = 0;
+	int32 Fires = 0;
+	int32 Flames = 0;
+	int32 Screens = 0;
+	UTexture* FireTex = LoadObject<UTexture>(nullptr, TEXT("/Game/Porter/Shared/T_FireGorre.T_FireGorre"));
+	UTexture* FlameFrames[8];
+	UTexture* LetterFrames[5];
+	const bool bFlameFrames = LoadSeries(FlameFrames, 8, TEXT("T_Flame"));
+	const bool bLetterFrames = LoadSeries(LetterFrames, 5, TEXT("T_Letters"));
 	for (AActor* Actor : Level->Actors)
 	{
 		if (!Actor)
@@ -1698,14 +1780,92 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: fog %s depth %.0f"), *Label, Volume.DepthCm);
 			continue;
 		}
-		if (!Label.Contains(TEXT("_blend")))
-		{
-			continue;
-		}
+		bool bLava = false;
+		bool bWave = false;
 		for (int32 Slot = 0; Slot < Mesh->GetNumMaterials(); Slot++)
 		{
 			UMaterialInterface* Src = Mesh->GetMaterial(Slot);
-			if (!Src || !ScrollMaterialName(Src->GetName()))
+			if (!Src)
+			{
+				continue;
+			}
+			/* lavahell is on the opaque world mesh. turb 0 .2 0 .1, not a scroll. */
+			if (SlotNameHas(Src, TEXT("lava")))
+			{
+				UMaterialInstanceDynamic* Mid = SpikeTex(this, TEXT("/Game/Spike/M_Lava.M_Lava"), FirstTexture(Src));
+				if (!Mid)
+				{
+					continue;
+				}
+				Mesh->SetMaterial(Slot, Mid);
+				ModelMaterials.Add(Mid);
+				bLava = true;
+				Lava++;
+				continue;
+			}
+			float FireScale = 1.f;
+			float FireFreq = 1.f;
+			if (FireTex && FireSheet(Src, FireScale, FireFreq))
+			{
+				UMaterialInstanceDynamic* Mid = SpikeTex(this, TEXT("/Game/Spike/M_FireSheet.M_FireSheet"), FirstTexture(Src));
+				if (Mid)
+				{
+					Mid->SetTextureParameterValue(TEXT("Fire"), FireTex);
+					Mid->SetScalarParameterValue(TEXT("Scale"), FireScale);
+					Mid->SetScalarParameterValue(TEXT("TurbFreq"), FireFreq);
+					Mesh->SetMaterial(Slot, Mid);
+					ModelMaterials.Add(Mid);
+					Fires++;
+				}
+				continue;
+			}
+			if (SlotNameHas(Src, TEXT("protobanner")) || SlotNameHas(Src, TEXT("banner_strgg")))
+			{
+				UMaterialInstanceDynamic* Mid = SpikeTex(this, TEXT("/Game/Spike/M_Banner.M_Banner"), FirstTexture(Src));
+				if (Mid)
+				{
+					SetBannerWave(Mid, SlotNameHas(Src, TEXT("protobanner")));
+					Mesh->SetMaterial(Slot, Mid);
+					ModelMaterials.Add(Mid);
+					bWave = true;
+					Banners++;
+				}
+				continue;
+			}
+			if (bFlameFrames && FlameSlot(Src))
+			{
+				if (UMaterialInterface* Base = SpikeMat(TEXT("/Game/Spike/M_FlameAnim.M_FlameAnim")))
+				{
+					UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Base, this);
+					if (Mid)
+					{
+						for (int32 Frame = 0; Frame < 8; Frame++)
+						{
+							Mid->SetTextureParameterValue(*FString::Printf(TEXT("F%d"), Frame), FlameFrames[Frame]);
+						}
+						Mesh->SetMaterial(Slot, Mid);
+						ModelMaterials.Add(Mid);
+						Flames++;
+					}
+				}
+				continue;
+			}
+			if (bLetterFrames && SlotNameHas(Src, TEXT("computer_blocks17")))
+			{
+				UMaterialInstanceDynamic* Mid = SpikeTex(this, TEXT("/Game/Spike/M_ScreenAnim.M_ScreenAnim"), FirstTexture(Src));
+				if (Mid)
+				{
+					for (int32 Frame = 0; Frame < 5; Frame++)
+					{
+						Mid->SetTextureParameterValue(*FString::Printf(TEXT("L%d"), Frame), LetterFrames[Frame]);
+					}
+					Mesh->SetMaterial(Slot, Mid);
+					ModelMaterials.Add(Mid);
+					Screens++;
+				}
+				continue;
+			}
+			if (!Label.Contains(TEXT("_blend")) || !ScrollMaterialName(Src))
 			{
 				continue;
 			}
@@ -1721,6 +1881,10 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 			ModelMaterials.Add(Mid);
 			Scrolled++;
 		}
+		if (bLava || bWave)
+		{
+			Mesh->SetEvaluateWorldPositionOffset(true);
+		}
 	}
 	if (FogVolumes.Num() > 0 && Camera && !FogMaterial)
 	{
@@ -1730,7 +1894,7 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 			Camera->PostProcessSettings.AddBlendable(FogMaterial, 0.f);
 		}
 	}
-	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: dressed fog %d scroll %d"), FogVolumes.Num(), Scrolled);
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: dressed fog %d scroll %d lava %d fire %d banner %d flame %d screen %d"), FogVolumes.Num(), Scrolled, Lava, Fires, Banners, Flames, Screens);
 }
 
 void ASpikeReceiver::ApplyFog()

@@ -137,8 +137,11 @@ def clear_dest(dest):
         fail("could not clear " + dest)
 
 
-def run_import(gltf, dest):
-    clear_dest(dest)
+def run_import(gltf, dest, clear=True):
+    # Mesh-only keeps the picture level. clear_dest would delete it when the
+    # destination is the map folder, and it would drop the saved lights.
+    if clear:
+        clear_dest(dest)
     disable_import_nanite()
     task = unreal.AssetImportTask()
     task.filename = gltf
@@ -645,7 +648,7 @@ def main():
         fail("glTF has no model0 mesh")
     image_count = len(doc.get("images", []))
 
-    run_import(gltf, dest)
+    run_import(gltf, dest, clear=os.environ.get("IOQ3_PORTER_MESH_ONLY") != "1")
 
     paths = unreal.EditorAssetLibrary.list_assets(dest, recursive=True, include_folder=False)
     found = {}
@@ -658,7 +661,10 @@ def main():
         if not isinstance(asset, unreal.StaticMesh):
             continue
         found[asset.get_name()] = asset
-    if texture_count != image_count:
+    if os.environ.get("IOQ3_PORTER_MESH_ONLY") == "1":
+        if texture_count < image_count:
+            fail("albedo images " + str(texture_count) + " gltf " + str(image_count))
+    elif texture_count != image_count:
         fail("albedo images " + str(texture_count) + " gltf " + str(image_count))
     missing = [name for name in expected if name not in found]
     if missing:
@@ -683,24 +689,30 @@ def main():
         if len(slots) != prims[name]:
             fail(name + " materials " + str(len(slots)) + " primitives " + str(prims[name]))
         blend_counts = apply_quake_blend(mesh, gltf_by_name[name], doc)
+        # Enabling Nanite replaces LOD 0 with a few-thousand-triangle fallback.
+        # That fallback is what the picture draws, and it pulls the compiled
+        # statues apart. Leave Nanite off so LOD 0 stays the full BSP mesh.
         settings = editor.get_nanite_settings(mesh)
-        settings.set_editor_property("enabled", not blend)
+        settings.set_editor_property("enabled", False)
         editor.set_nanite_settings(mesh, settings, True)
         settings = editor.get_nanite_settings(mesh)
         enabled = bool(settings.get_editor_property("enabled"))
         nanite_tris = int(mesh.get_num_nanite_triangles())
-        if enabled == blend:
-            fail(name + " nanite is " + str(enabled))
-        if blend and nanite_tris != 0:
-            fail(name + " has nanite triangles " + str(nanite_tris))
-        if not blend and nanite_tris <= 0:
-            fail(name + " nanite build has no triangles")
+        tris = int(mesh.get_num_triangles(0))
+        if enabled or nanite_tris != 0:
+            fail(name + " nanite stayed on")
+        if tris != expected[name]:
+            fail(name + " tris after build " + str(tris) + " solid " + str(expected[name]))
         if not unreal.EditorAssetLibrary.save_loaded_asset(mesh):
             fail("could not save " + name)
         report.append("mesh {0} tris {1} nanite {2} nanite_tris {3} materials {4} translucent {5} additive {6} sky {7}".format(
             name, tris, 1 if enabled else 0, nanite_tris, prims[name],
             blend_counts["translucent"], blend_counts["additive"], blend_counts["sky"]))
     report.append("albedo images {0} materials {1}".format(texture_count, sum(prims.values())))
+    if os.environ.get("IOQ3_PORTER_MESH_ONLY") == "1":
+        report.append("mesh only, picture level left in place")
+        write_report(gltf, stem, report)
+        return
 
     level = unreal.get_editor_subsystem(unreal.LevelEditorSubsystem)
     actors = unreal.get_editor_subsystem(unreal.EditorActorSubsystem)

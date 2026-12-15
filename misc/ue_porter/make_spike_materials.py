@@ -218,6 +218,326 @@ def make_fog_distance():
     finish(mat)
 
 
+def custom_node(mat, output, code, inputs, x, y):
+    node = expr(mat, unreal.MaterialExpressionCustom, x, y)
+    node.set_editor_property("output_type", output)
+    node.set_editor_property("code", code)
+    pins = []
+    for name in inputs:
+        pin = unreal.CustomInput()
+        pin.set_editor_property("input_name", name)
+        pins.append(pin)
+    node.set_editor_property("inputs", pins)
+    return node
+
+
+def make_lava():
+    # lavahell is opaque, nolightmap, tcMod turb 0 .2 0 .1, and a 100-unit
+    # sine along the normal (base 3, amplitude 2, phase 0.1, freq 0.1).
+    # Quake's sine table is one cycle, so the argument is in turns.
+    mat = new_material("M_Lava")
+    set_surface(mat, unreal.BlendMode.BLEND_OPAQUE, unreal.MaterialShadingModel.MSM_UNLIT, False)
+    mat.set_editor_property("used_with_nanite", True)
+    tex = albedo(mat, False, -200, 0)
+    uv = expr(mat, unreal.MaterialExpressionTextureCoordinate, -900, -80)
+    pos = expr(mat, unreal.MaterialExpressionWorldPosition, -900, 80)
+    time = expr(mat, unreal.MaterialExpressionTime, -900, 240)
+    normal = expr(mat, unreal.MaterialExpressionVertexNormalWS, -900, 400)
+    turb = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+        "float3 q = float3(WorldPos.x, -WorldPos.y, WorldPos.z) / 2.54;\n"
+        "float now = Time * 0.1;\n"
+        "float k = 0.125 / 128.0;\n"
+        "const float turn = 6.28318530718;\n"
+        "float2 st = UV;\n"
+        "st.x += sin(((q.x + q.z) * k + now) * turn) * 0.2;\n"
+        "st.y += sin((q.y * k + now) * turn) * 0.2;\n"
+        "return st;\n",
+        ("UV", "WorldPos", "Time"),
+        -560,
+        40,
+    )
+    link(uv, "", turb, "UV")
+    link(pos, "", turb, "WorldPos")
+    link(time, "", turb, "Time")
+    link(turb, "", tex, "Coordinates")
+    plug(tex, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    wave = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+        "float3 q = float3(WorldPos.x, -WorldPos.y, WorldPos.z) / 2.54;\n"
+        "float off = (q.x + q.y + q.z) * 0.01;\n"
+        "float now = 0.1 + off + Time * 0.1;\n"
+        "float scale = 3.0 + sin(now * 6.28318530718) * 2.0;\n"
+        "return Normal * (scale * 2.54);\n",
+        ("WorldPos", "Time", "Normal"),
+        -200,
+        280,
+    )
+    link(pos, "", wave, "WorldPos")
+    link(time, "", wave, "Time")
+    link(normal, "", wave, "Normal")
+    plug(wave, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    finish(mat)
+
+
+def scalar_param(mat, name, value, x, y):
+    node = expr(mat, unreal.MaterialExpressionScalarParameter, x, y)
+    node.set_editor_property("parameter_name", name)
+    node.set_editor_property("default_value", value)
+    return node
+
+
+def import_pak_image(entry, asset_name):
+    # Shared pictures the shaders sample but the mesh does not carry as its own
+    # slot. Porter content stays out of git. A missing pak leaves white.
+    import os
+    import tempfile
+    import zipfile
+
+    dest = "/Game/Porter/Shared/" + asset_name
+    if unreal.EditorAssetLibrary.does_asset_exist(dest):
+        print("IMPORT texture " + asset_name)
+        return unreal.EditorAssetLibrary.load_asset(dest)
+    pak = os.environ.get(
+        "IOQ3_PAK",
+        r"D:\SteamLibrary\steamapps\common\Quake 3 Arena\baseq3\pak0.pk3",
+    )
+    if not os.path.isfile(pak):
+        print("IMPORT " + asset_name + " pak missing")
+        return None
+    with zipfile.ZipFile(pak) as archive:
+        raw = archive.read(entry)
+    folder = os.path.join(tempfile.gettempdir(), "ioq3-spike")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, asset_name + os.path.splitext(entry)[1])
+    with open(path, "wb") as handle:
+        handle.write(raw)
+    task = unreal.AssetImportTask()
+    task.filename = path
+    task.destination_path = "/Game/Porter/Shared"
+    task.destination_name = asset_name
+    task.automated = True
+    task.save = True
+    task.replace_existing = True
+    unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+    if not unreal.EditorAssetLibrary.does_asset_exist(dest):
+        fail("could not import " + asset_name)
+    print("IMPORT texture " + asset_name)
+    return unreal.EditorAssetLibrary.load_asset(dest)
+
+
+def import_firegorre():
+    return import_pak_image("textures/sfx/firegorre.tga", "T_FireGorre")
+
+
+def frame_rgb(mat, name, tex, x, y):
+    sample = albedo(mat, False, x, y)
+    sample.set_editor_property("parameter_name", name)
+    if tex is not None:
+        sample.set_editor_property("texture", tex)
+    rgb = expr(mat, unreal.MaterialExpressionComponentMask, x + 280, y)
+    rgb.set_editor_property("r", True)
+    rgb.set_editor_property("g", True)
+    rgb.set_editor_property("b", True)
+    rgb.set_editor_property("a", False)
+    link(sample, "", rgb, "Input")
+    return rgb
+
+
+def make_banner():
+    # protobanner is two waves. banner_strgg is the second wave only.
+    # deformVertexes wave <div> sin 0 3 0 <freq>, offset along the normal.
+    mat = new_material("M_Banner")
+    set_surface(mat, unreal.BlendMode.BLEND_MASKED, unreal.MaterialShadingModel.MSM_UNLIT, False)
+    mat.set_editor_property("opacity_mask_clip_value", 0.5)
+    tex = albedo(mat, False, -200, -80)
+    dim = expr(mat, unreal.MaterialExpressionMultiply, 40, -40)
+    link(tex, "", dim, "A")
+    link(const1(mat, 0.45, -40, 40), "", dim, "B")
+    plug(dim, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    plug(tex, "A", unreal.MaterialProperty.MP_OPACITY_MASK)
+    pos = expr(mat, unreal.MaterialExpressionWorldPosition, -980, 200)
+    time = expr(mat, unreal.MaterialExpressionTime, -980, 360)
+    normal = expr(mat, unreal.MaterialExpressionVertexNormalWS, -980, 520)
+    amp1 = scalar_param(mat, "Amp1", 0.0, -980, 680)
+    freq1 = scalar_param(mat, "Freq1", 0.2, -780, 680)
+    spread1 = scalar_param(mat, "Spread1", 1.0 / 30.0, -580, 680)
+    amp2 = scalar_param(mat, "Amp2", 3.0, -980, 840)
+    freq2 = scalar_param(mat, "Freq2", 0.7, -780, 840)
+    spread2 = scalar_param(mat, "Spread2", 0.01, -580, 840)
+    wave = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+        "float3 q = float3(WorldPos.x, -WorldPos.y, WorldPos.z) / 2.54;\n"
+        "float along = q.x + q.y + q.z;\n"
+        "const float turn = 6.28318530718;\n"
+        "float scale = Amp1 * sin((along * Spread1 + Time * Freq1) * turn);\n"
+        "scale += Amp2 * sin((along * Spread2 + Time * Freq2) * turn);\n"
+        "return Normal * (scale * 2.54);\n",
+        ("WorldPos", "Time", "Normal", "Amp1", "Freq1", "Spread1", "Amp2", "Freq2", "Spread2"),
+        -240,
+        360,
+    )
+    link(pos, "", wave, "WorldPos")
+    link(time, "", wave, "Time")
+    link(normal, "", wave, "Normal")
+    link(amp1, "", wave, "Amp1")
+    link(freq1, "", wave, "Freq1")
+    link(spread1, "", wave, "Spread1")
+    link(amp2, "", wave, "Amp2")
+    link(freq2, "", wave, "Freq2")
+    link(spread2, "", wave, "Spread2")
+    plug(wave, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    finish(mat)
+
+
+def make_fire_sheet(fire_tex):
+    # skullarch, killblock, demon block, and the floor grate: firegorre
+    # scrolls at 1 cycle/s under the cutout. turb amplitude is 0.25.
+    mat = new_material("M_FireSheet")
+    set_surface(mat, unreal.BlendMode.BLEND_OPAQUE, unreal.MaterialShadingModel.MSM_UNLIT, False)
+    stone = albedo(mat, False, -180, -120)
+    fire = albedo(mat, False, -180, 80)
+    fire.set_editor_property("parameter_name", "Fire")
+    if fire_tex is not None:
+        fire.set_editor_property("texture", fire_tex)
+    uv = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1100, 200)
+    pos = expr(mat, unreal.MaterialExpressionWorldPosition, -1100, 360)
+    time = expr(mat, unreal.MaterialExpressionTime, -1100, 520)
+    scale = scalar_param(mat, "Scale", 1.5, -1100, 680)
+    freq = scalar_param(mat, "TurbFreq", 1.6, -900, 680)
+    turb = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+        "float3 q = float3(WorldPos.x, -WorldPos.y, WorldPos.z) / 2.54;\n"
+        "float now = Time * TurbFreq;\n"
+        "float k = 0.125 / 128.0;\n"
+        "const float turn = 6.28318530718;\n"
+        "float2 st = UV * Scale;\n"
+        "st.y += Time * Scale;\n"
+        "st.x += sin(((q.x + q.z) * k + now) * turn) * 0.25;\n"
+        "st.y += sin((q.y * k + now) * turn) * 0.25;\n"
+        "return st;\n",
+        ("UV", "WorldPos", "Time", "Scale", "TurbFreq"),
+        -640,
+        280,
+    )
+    link(uv, "", turb, "UV")
+    link(pos, "", turb, "WorldPos")
+    link(time, "", turb, "Time")
+    link(scale, "", turb, "Scale")
+    link(freq, "", turb, "TurbFreq")
+    link(turb, "", fire, "Coordinates")
+    stone_rgb = expr(mat, unreal.MaterialExpressionComponentMask, 80, -40)
+    stone_rgb.set_editor_property("r", True)
+    stone_rgb.set_editor_property("g", True)
+    stone_rgb.set_editor_property("b", True)
+    stone_rgb.set_editor_property("a", False)
+    link(stone, "", stone_rgb, "Input")
+    fire_rgb = expr(mat, unreal.MaterialExpressionComponentMask, 80, 160)
+    fire_rgb.set_editor_property("r", True)
+    fire_rgb.set_editor_property("g", True)
+    fire_rgb.set_editor_property("b", True)
+    fire_rgb.set_editor_property("a", False)
+    link(fire, "", fire_rgb, "Input")
+    mixed = expr(mat, unreal.MaterialExpressionLinearInterpolate, 320, 40)
+    link(fire_rgb, "", mixed, "A")
+    link(stone_rgb, "", mixed, "B")
+    link(stone, "A", mixed, "Alpha")
+    plug(mixed, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat)
+
+
+def make_flame(frames):
+    # animMap 10 of flame1 through flame8, additive, crossfaded.
+    mat = new_material("M_FlameAnim")
+    set_surface(mat, unreal.BlendMode.BLEND_ADDITIVE, unreal.MaterialShadingModel.MSM_UNLIT, False)
+    time = expr(mat, unreal.MaterialExpressionTime, -400, 0)
+    names = []
+    rgbs = []
+    for i in range(8):
+        name = "F{0}".format(i)
+        names.append(name)
+        tex = frames[i] if frames and i < len(frames) else None
+        rgbs.append(frame_rgb(mat, name, tex, -1100, -80 + i * 140))
+    pick = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+        "float t = frac(Time * 10.0) * 8.0;\n"
+        "int i = clamp((int)t, 0, 7);\n"
+        "float w = frac(t);\n"
+        "float3 a = F0;\n"
+        "float3 b = F1;\n"
+        "if (i == 1) { a = F1; b = F2; }\n"
+        "else if (i == 2) { a = F2; b = F3; }\n"
+        "else if (i == 3) { a = F3; b = F4; }\n"
+        "else if (i == 4) { a = F4; b = F5; }\n"
+        "else if (i == 5) { a = F5; b = F6; }\n"
+        "else if (i == 6) { a = F6; b = F7; }\n"
+        "else if (i == 7) { a = F7; b = F0; }\n"
+        "return lerp(a, b, w);\n",
+        tuple(["Time"] + names),
+        -200,
+        200,
+    )
+    link(time, "", pick, "Time")
+    for name, rgb in zip(names, rgbs):
+        link(rgb, "", pick, name)
+    plug(pick, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat)
+
+
+def make_screen(letters):
+    # computer_blocks17 keeps its bezel and adds the letters animMap at 2 fps.
+    # The list is letters1,2,3,5,4,5,5,5.
+    mat = new_material("M_ScreenAnim")
+    set_surface(mat, unreal.BlendMode.BLEND_OPAQUE, unreal.MaterialShadingModel.MSM_UNLIT, False)
+    bezel = albedo(mat, False, -200, -200)
+    bezel_rgb = expr(mat, unreal.MaterialExpressionComponentMask, 40, -160)
+    bezel_rgb.set_editor_property("r", True)
+    bezel_rgb.set_editor_property("g", True)
+    bezel_rgb.set_editor_property("b", True)
+    bezel_rgb.set_editor_property("a", False)
+    link(bezel, "", bezel_rgb, "Input")
+    dim = expr(mat, unreal.MaterialExpressionMultiply, 220, -160)
+    link(bezel_rgb, "", dim, "A")
+    link(const1(mat, 0.45, 40, -80), "", dim, "B")
+    time = expr(mat, unreal.MaterialExpressionTime, -400, 80)
+    names = []
+    rgbs = []
+    for i in range(5):
+        name = "L{0}".format(i)
+        names.append(name)
+        tex = letters[i] if letters and i < len(letters) else None
+        rgbs.append(frame_rgb(mat, name, tex, -1100, i * 140))
+    pick = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+        "float t = frac(Time * 2.0) * 8.0;\n"
+        "int i = clamp((int)t, 0, 7);\n"
+        "int seq[8] = {0, 1, 2, 4, 3, 4, 4, 4};\n"
+        "int n = seq[i];\n"
+        "if (n == 1) return L1;\n"
+        "if (n == 2) return L2;\n"
+        "if (n == 3) return L3;\n"
+        "if (n == 4) return L4;\n"
+        "return L0;\n",
+        tuple(["Time"] + names),
+        -200,
+        200,
+    )
+    link(time, "", pick, "Time")
+    for name, rgb in zip(names, rgbs):
+        link(rgb, "", pick, name)
+    glow = expr(mat, unreal.MaterialExpressionAdd, 200, 40)
+    link(dim, "", glow, "A")
+    link(pick, "", glow, "B")
+    plug(glow, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat)
+
+
 def make_scroll(name, blend, speed_x, speed_y, disable_depth):
     mat = new_material(name)
     set_surface(mat, blend, unreal.MaterialShadingModel.MSM_UNLIT, disable_depth)
@@ -269,6 +589,14 @@ def main():
     make_fx_texture("M_FxTexAdd", unreal.BlendMode.BLEND_ADDITIVE)
     make_fx_texture("M_FxTexBlend", unreal.BlendMode.BLEND_TRANSLUCENT)
     make_fog_distance()
+    make_lava()
+    make_banner()
+    make_fire_sheet(import_firegorre())
+    make_flame([import_pak_image("textures/sfx/flame{0}.jpg".format(i), "T_Flame{0}".format(i)) for i in range(1, 9)])
+    make_screen([
+        import_pak_image("textures/sfx/compscreen/letters{0}.tga".format(i), "T_Letters{0}".format(i))
+        for i in range(1, 5)
+    ] + [import_pak_image("textures/sfx/compscreen/letters5.jpg", "T_Letters5")])
     make_scroll("M_SkyScroll", unreal.BlendMode.BLEND_OPAQUE, 0.02, 0.01, False)
     make_scroll("M_ScrollBlend", unreal.BlendMode.BLEND_TRANSLUCENT, 0.08, 0.03, False)
     make_scroll("M_ScrollAdd", unreal.BlendMode.BLEND_ADDITIVE, 0.08, 0.03, False)
