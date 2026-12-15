@@ -105,6 +105,8 @@ private:
 		FKey Key;
 		int32 Quake = 0;
 		int32 Char = 0;
+		/* Numpad digits keep their glyph when Shift is held. */
+		bool bRaw = false;
 		bool bDown = false;
 	};
 
@@ -181,7 +183,8 @@ private:
 	void SendKey(int32 Key, bool bDown);
 	void SendMouse(int32 DX, int32 DY);
 	void SendChar(int32 Code);
-	void AddWatch(const FKey& Key, int32 Quake, int32 Char);
+	void InstallWatches();
+	void AddWatch(const FKey& Key, int32 Quake, int32 Char, bool bRaw = false);
 	void ResetKeys();
 	static FVector ConvertPoint(float X, float Y, float Z, float Scale);
 	static FVector ConvertDir(float X, float Y, float Z);
@@ -244,6 +247,8 @@ private:
 	bool bShiftDown = false;
 	bool bCtrlDown = false;
 	bool bAltDown = false;
+	bool bCommandDown = false;
+	bool bCapsOn = false;
 	int32 MouseWarmup = 0;
 	TArray<FWatchKey> WatchKeys;
 	TArray<FSpikeQuad> Quads;

@@ -391,41 +391,7 @@ void ASpikeReceiver::BeginPlay()
 			PC->SetViewTarget(this);
 		}
 	}
-	const FKey Letters[] = {
-		EKeys::A, EKeys::B, EKeys::C, EKeys::D, EKeys::E, EKeys::F, EKeys::G, EKeys::H,
-		EKeys::I, EKeys::J, EKeys::K, EKeys::L, EKeys::M, EKeys::N, EKeys::O, EKeys::P,
-		EKeys::Q, EKeys::R, EKeys::S, EKeys::T, EKeys::U, EKeys::V, EKeys::W, EKeys::X,
-		EKeys::Y, EKeys::Z
-	};
-	for (int32 i = 0; i < UE_ARRAY_COUNT(Letters); ++i)
-	{
-		AddWatch(Letters[i], 'a' + i, 'a' + i);
-	}
-	const FKey Digits[] = {
-		EKeys::Zero, EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four,
-		EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::Eight, EKeys::Nine
-	};
-	for (int32 i = 0; i < UE_ARRAY_COUNT(Digits); ++i)
-	{
-		AddWatch(Digits[i], '0' + i, '0' + i);
-	}
-	AddWatch(EKeys::SpaceBar, 32, ' ');
-	/* Console commands use this. The watch list is the only character path. */
-	AddWatch(EKeys::Slash, '/', '/');
-	AddWatch(EKeys::Hyphen, '-', '-');
-	AddWatch(EKeys::Tab, 9, 0);
-	AddWatch(EKeys::Enter, 13, 13);
-	AddWatch(EKeys::Escape, 27, 0);
-	AddWatch(EKeys::BackSpace, 127, 0);
-	AddWatch(EKeys::Up, 132, 0);
-	AddWatch(EKeys::Down, 133, 0);
-	AddWatch(EKeys::Left, 134, 0);
-	AddWatch(EKeys::Right, 135, 0);
-	/* 371 is K_CONSOLE. No character: the toggle would otherwise type a backtick. */
-	AddWatch(EKeys::Tilde, 371, 0);
-	AddWatch(EKeys::LeftMouseButton, 178, 0);
-	AddWatch(EKeys::RightMouseButton, 179, 0);
-	AddWatch(EKeys::MiddleMouseButton, 180, 0);
+	InstallWatches();
 	Listen();
 }
 
@@ -2294,12 +2260,252 @@ void ASpikeReceiver::ApplyFrame()
 	}
 }
 
-void ASpikeReceiver::AddWatch(const FKey& Key, int32 Quake, int32 Char)
+/* Same values as code/client/keycodes.h. This file cannot include that header. */
+enum
+{
+	QK_COMMAND = 128,
+	QK_CAPSLOCK = 129,
+	QK_PAUSE = 131,
+	QK_UPARROW = 132,
+	QK_DOWNARROW = 133,
+	QK_LEFTARROW = 134,
+	QK_RIGHTARROW = 135,
+	QK_INS = 139,
+	QK_DEL = 140,
+	QK_PGDN = 141,
+	QK_PGUP = 142,
+	QK_HOME = 143,
+	QK_END = 144,
+	QK_F1 = 145,
+	QK_KP_HOME = 160,
+	QK_KP_UPARROW = 161,
+	QK_KP_PGUP = 162,
+	QK_KP_LEFTARROW = 163,
+	QK_KP_5 = 164,
+	QK_KP_RIGHTARROW = 165,
+	QK_KP_END = 166,
+	QK_KP_DOWNARROW = 167,
+	QK_KP_PGDN = 168,
+	QK_KP_ENTER = 169,
+	QK_KP_INS = 170,
+	QK_KP_DEL = 171,
+	QK_KP_SLASH = 172,
+	QK_KP_MINUS = 173,
+	QK_KP_PLUS = 174,
+	QK_KP_NUMLOCK = 175,
+	QK_KP_STAR = 176,
+	QK_MOUSE1 = 178,
+	QK_MOUSE4 = 181,
+	QK_MOUSE5 = 182,
+	QK_MWHEELDOWN = 183,
+	QK_MWHEELUP = 184,
+	QK_SCROLLOCK = 335,
+	QK_PAD0_A = 340,
+	QK_PAD0_B = 341,
+	QK_PAD0_X = 342,
+	QK_PAD0_Y = 343,
+	QK_PAD0_BACK = 344,
+	QK_PAD0_START = 346,
+	QK_PAD0_LEFTSTICK_CLICK = 347,
+	QK_PAD0_RIGHTSTICK_CLICK = 348,
+	QK_PAD0_LEFTSHOULDER = 349,
+	QK_PAD0_RIGHTSHOULDER = 350,
+	QK_PAD0_DPAD_UP = 351,
+	QK_PAD0_DPAD_DOWN = 352,
+	QK_PAD0_DPAD_LEFT = 353,
+	QK_PAD0_DPAD_RIGHT = 354,
+	QK_PAD0_LEFTSTICK_LEFT = 355,
+	QK_PAD0_LEFTSTICK_RIGHT = 356,
+	QK_PAD0_LEFTSTICK_UP = 357,
+	QK_PAD0_LEFTSTICK_DOWN = 358,
+	QK_PAD0_RIGHTSTICK_LEFT = 359,
+	QK_PAD0_RIGHTSTICK_RIGHT = 360,
+	QK_PAD0_RIGHTSTICK_UP = 361,
+	QK_PAD0_RIGHTSTICK_DOWN = 362,
+	QK_PAD0_LEFTTRIGGER = 363,
+	QK_PAD0_RIGHTTRIGGER = 364,
+	QK_CONSOLE = 371
+};
+
+/* Quake wants the typed glyph already shifted. Ctrl+letter is the control code. */
+static int32 SpikeTypedChar(int32 Code, bool bShift, bool bCaps, bool bCtrl, bool bRaw)
+{
+	if (Code <= 0 || bRaw)
+	{
+		return Code;
+	}
+	if (bCtrl && Code >= 'a' && Code <= 'z')
+	{
+		return Code - 'a' + 1;
+	}
+	bool bUpper = bShift;
+	if (bCaps && Code >= 'a' && Code <= 'z')
+	{
+		bUpper = !bUpper;
+	}
+	if (!bUpper)
+	{
+		return Code;
+	}
+	if (Code >= 'a' && Code <= 'z')
+	{
+		return Code - 'a' + 'A';
+	}
+	switch (Code)
+	{
+	case '1': return '!';
+	case '2': return '@';
+	case '3': return '#';
+	case '4': return '$';
+	case '5': return '%';
+	case '6': return '^';
+	case '7': return '&';
+	case '8': return '*';
+	case '9': return '(';
+	case '0': return ')';
+	case '-': return '_';
+	case '=': return '+';
+	case '[': return '{';
+	case ']': return '}';
+	case '\\': return '|';
+	case ';': return ':';
+	case '\'': return '"';
+	case ',': return '<';
+	case '.': return '>';
+	case '/': return '?';
+	default: return Code;
+	}
+}
+
+void ASpikeReceiver::InstallWatches()
+{
+	const FKey Letters[] = {
+		EKeys::A, EKeys::B, EKeys::C, EKeys::D, EKeys::E, EKeys::F, EKeys::G, EKeys::H,
+		EKeys::I, EKeys::J, EKeys::K, EKeys::L, EKeys::M, EKeys::N, EKeys::O, EKeys::P,
+		EKeys::Q, EKeys::R, EKeys::S, EKeys::T, EKeys::U, EKeys::V, EKeys::W, EKeys::X,
+		EKeys::Y, EKeys::Z
+	};
+	for (int32 i = 0; i < UE_ARRAY_COUNT(Letters); ++i)
+	{
+		AddWatch(Letters[i], 'a' + i, 'a' + i);
+	}
+	const FKey Digits[] = {
+		EKeys::Zero, EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four,
+		EKeys::Five, EKeys::Six, EKeys::Seven, EKeys::Eight, EKeys::Nine
+	};
+	for (int32 i = 0; i < UE_ARRAY_COUNT(Digits); ++i)
+	{
+		AddWatch(Digits[i], '0' + i, '0' + i);
+	}
+	const FKey Functions[] = {
+		EKeys::F1, EKeys::F2, EKeys::F3, EKeys::F4, EKeys::F5, EKeys::F6,
+		EKeys::F7, EKeys::F8, EKeys::F9, EKeys::F10, EKeys::F11, EKeys::F12
+	};
+	for (int32 i = 0; i < UE_ARRAY_COUNT(Functions); ++i)
+	{
+		AddWatch(Functions[i], QK_F1 + i, 0);
+	}
+
+	AddWatch(EKeys::SpaceBar, ' ', ' ');
+	AddWatch(EKeys::Tab, '\t', 0);
+	AddWatch(EKeys::Enter, '\r', '\r');
+	AddWatch(EKeys::Escape, 27, 0);
+	AddWatch(EKeys::BackSpace, 127, 0);
+	AddWatch(EKeys::CapsLock, QK_CAPSLOCK, 0);
+	AddWatch(EKeys::Pause, QK_PAUSE, 0);
+	AddWatch(EKeys::ScrollLock, QK_SCROLLOCK, 0);
+	AddWatch(EKeys::Insert, QK_INS, 0);
+	AddWatch(EKeys::Delete, QK_DEL, 0);
+	AddWatch(EKeys::Home, QK_HOME, 0);
+	AddWatch(EKeys::End, QK_END, 0);
+	AddWatch(EKeys::PageUp, QK_PGUP, 0);
+	AddWatch(EKeys::PageDown, QK_PGDN, 0);
+	AddWatch(EKeys::Up, QK_UPARROW, 0);
+	AddWatch(EKeys::Down, QK_DOWNARROW, 0);
+	AddWatch(EKeys::Left, QK_LEFTARROW, 0);
+	AddWatch(EKeys::Right, QK_RIGHTARROW, 0);
+
+	AddWatch(EKeys::Semicolon, ';', ';');
+	AddWatch(EKeys::Equals, '=', '=');
+	AddWatch(EKeys::Comma, ',', ',');
+	AddWatch(EKeys::Hyphen, '-', '-');
+	AddWatch(EKeys::Underscore, '_', '_');
+	AddWatch(EKeys::Period, '.', '.');
+	AddWatch(EKeys::Slash, '/', '/');
+	AddWatch(EKeys::LeftBracket, '[', '[');
+	AddWatch(EKeys::Backslash, '\\', '\\');
+	AddWatch(EKeys::RightBracket, ']', ']');
+	AddWatch(EKeys::Apostrophe, '\'', '\'');
+	AddWatch(EKeys::Quote, '"', '"');
+	AddWatch(EKeys::Ampersand, '&', '&');
+	AddWatch(EKeys::Asterix, '*', '*');
+	AddWatch(EKeys::Caret, '^', '^');
+	AddWatch(EKeys::Colon, ':', ':');
+	AddWatch(EKeys::Dollar, '$', '$');
+	AddWatch(EKeys::Exclamation, '!', '!');
+	AddWatch(EKeys::LeftParantheses, '(', '(');
+	AddWatch(EKeys::RightParantheses, ')', ')');
+	/* 371 is K_CONSOLE. No character: the toggle would otherwise type a backtick. */
+	AddWatch(EKeys::Tilde, QK_CONSOLE, 0);
+
+	AddWatch(EKeys::NumPadZero, QK_KP_INS, '0', true);
+	AddWatch(EKeys::NumPadOne, QK_KP_END, '1', true);
+	AddWatch(EKeys::NumPadTwo, QK_KP_DOWNARROW, '2', true);
+	AddWatch(EKeys::NumPadThree, QK_KP_PGDN, '3', true);
+	AddWatch(EKeys::NumPadFour, QK_KP_LEFTARROW, '4', true);
+	AddWatch(EKeys::NumPadFive, QK_KP_5, '5', true);
+	AddWatch(EKeys::NumPadSix, QK_KP_RIGHTARROW, '6', true);
+	AddWatch(EKeys::NumPadSeven, QK_KP_HOME, '7', true);
+	AddWatch(EKeys::NumPadEight, QK_KP_UPARROW, '8', true);
+	AddWatch(EKeys::NumPadNine, QK_KP_PGUP, '9', true);
+	AddWatch(EKeys::Multiply, QK_KP_STAR, '*', true);
+	AddWatch(EKeys::Add, QK_KP_PLUS, '+', true);
+	AddWatch(EKeys::Subtract, QK_KP_MINUS, '-', true);
+	AddWatch(EKeys::Decimal, QK_KP_DEL, '.', true);
+	AddWatch(EKeys::Divide, QK_KP_SLASH, '/', true);
+	AddWatch(EKeys::NumLock, QK_KP_NUMLOCK, 0);
+
+	AddWatch(EKeys::LeftMouseButton, QK_MOUSE1, 0);
+	AddWatch(EKeys::RightMouseButton, QK_MOUSE1 + 1, 0);
+	AddWatch(EKeys::MiddleMouseButton, QK_MOUSE1 + 2, 0);
+	AddWatch(EKeys::ThumbMouseButton, QK_MOUSE4, 0);
+	AddWatch(EKeys::ThumbMouseButton2, QK_MOUSE5, 0);
+
+	AddWatch(EKeys::Gamepad_FaceButton_Bottom, QK_PAD0_A, 0);
+	AddWatch(EKeys::Gamepad_FaceButton_Right, QK_PAD0_B, 0);
+	AddWatch(EKeys::Gamepad_FaceButton_Left, QK_PAD0_X, 0);
+	AddWatch(EKeys::Gamepad_FaceButton_Top, QK_PAD0_Y, 0);
+	AddWatch(EKeys::Gamepad_Special_Left, QK_PAD0_BACK, 0);
+	AddWatch(EKeys::Gamepad_Special_Right, QK_PAD0_START, 0);
+	AddWatch(EKeys::Gamepad_LeftThumbstick, QK_PAD0_LEFTSTICK_CLICK, 0);
+	AddWatch(EKeys::Gamepad_RightThumbstick, QK_PAD0_RIGHTSTICK_CLICK, 0);
+	AddWatch(EKeys::Gamepad_LeftShoulder, QK_PAD0_LEFTSHOULDER, 0);
+	AddWatch(EKeys::Gamepad_RightShoulder, QK_PAD0_RIGHTSHOULDER, 0);
+	AddWatch(EKeys::Gamepad_DPad_Up, QK_PAD0_DPAD_UP, 0);
+	AddWatch(EKeys::Gamepad_DPad_Down, QK_PAD0_DPAD_DOWN, 0);
+	AddWatch(EKeys::Gamepad_DPad_Left, QK_PAD0_DPAD_LEFT, 0);
+	AddWatch(EKeys::Gamepad_DPad_Right, QK_PAD0_DPAD_RIGHT, 0);
+	AddWatch(EKeys::Gamepad_LeftStick_Left, QK_PAD0_LEFTSTICK_LEFT, 0);
+	AddWatch(EKeys::Gamepad_LeftStick_Right, QK_PAD0_LEFTSTICK_RIGHT, 0);
+	AddWatch(EKeys::Gamepad_LeftStick_Up, QK_PAD0_LEFTSTICK_UP, 0);
+	AddWatch(EKeys::Gamepad_LeftStick_Down, QK_PAD0_LEFTSTICK_DOWN, 0);
+	AddWatch(EKeys::Gamepad_RightStick_Left, QK_PAD0_RIGHTSTICK_LEFT, 0);
+	AddWatch(EKeys::Gamepad_RightStick_Right, QK_PAD0_RIGHTSTICK_RIGHT, 0);
+	AddWatch(EKeys::Gamepad_RightStick_Up, QK_PAD0_RIGHTSTICK_UP, 0);
+	AddWatch(EKeys::Gamepad_RightStick_Down, QK_PAD0_RIGHTSTICK_DOWN, 0);
+	AddWatch(EKeys::Gamepad_LeftTrigger, QK_PAD0_LEFTTRIGGER, 0);
+	AddWatch(EKeys::Gamepad_RightTrigger, QK_PAD0_RIGHTTRIGGER, 0);
+
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: forwarding %d keys"), WatchKeys.Num());
+}
+
+void ASpikeReceiver::AddWatch(const FKey& Key, int32 Quake, int32 Char, bool bRaw)
 {
 	FWatchKey Watch;
 	Watch.Key = Key;
 	Watch.Quake = Quake;
 	Watch.Char = Char;
+	Watch.bRaw = bRaw;
 	WatchKeys.Add(Watch);
 }
 
@@ -2308,6 +2514,8 @@ void ASpikeReceiver::ResetKeys()
 	bShiftDown = false;
 	bCtrlDown = false;
 	bAltDown = false;
+	bCommandDown = false;
+	bCapsOn = false;
 	MouseWarmup = 0;
 	for (FWatchKey& Watch : WatchKeys)
 	{
@@ -2427,25 +2635,20 @@ void ASpikeReceiver::SendInput()
 		return;
 	}
 
-	auto Edge = [this](bool bNow, bool& bWas, int32 Key, int32 CharCode)
+	auto Edge = [this](bool bNow, bool& bWas, int32 Key, int32 CharCode, bool bRawChar)
 	{
 		if (bNow == bWas)
 		{
 			return;
 		}
+		if (bNow && !bWas && Key == QK_CAPSLOCK)
+		{
+			bCapsOn = !bCapsOn;
+		}
 		SendKey(Key, bNow);
 		if (bNow && CharCode > 0)
 		{
-			int32 Code = CharCode;
-			if (bShiftDown && Code >= 'a' && Code <= 'z')
-			{
-				Code = Code - 'a' + 'A';
-			}
-			else if (bShiftDown && Code == '/')
-			{
-				Code = '?';
-			}
-			SendChar(Code);
+			SendChar(SpikeTypedChar(CharCode, bShiftDown, bCapsOn, bCtrlDown, bRawChar));
 		}
 		bWas = bNow;
 	};
@@ -2453,22 +2656,25 @@ void ASpikeReceiver::SendInput()
 	const bool bShift = PC->IsInputKeyDown(EKeys::LeftShift) || PC->IsInputKeyDown(EKeys::RightShift);
 	const bool bCtrl = PC->IsInputKeyDown(EKeys::LeftControl) || PC->IsInputKeyDown(EKeys::RightControl);
 	const bool bAlt = PC->IsInputKeyDown(EKeys::LeftAlt) || PC->IsInputKeyDown(EKeys::RightAlt);
-	Edge(bShift, bShiftDown, 138, 0);
-	Edge(bCtrl, bCtrlDown, 137, 0);
-	Edge(bAlt, bAltDown, 136, 0);
+	const bool bCommand = PC->IsInputKeyDown(EKeys::LeftCommand) || PC->IsInputKeyDown(EKeys::RightCommand);
+	/* Left and right stay one Quake key, so releasing one side while the other is held does not lift it. */
+	Edge(bShift, bShiftDown, 138, 0, false);
+	Edge(bCtrl, bCtrlDown, 137, 0, false);
+	Edge(bAlt, bAltDown, 136, 0, false);
+	Edge(bCommand, bCommandDown, QK_COMMAND, 0, false);
 	for (FWatchKey& Watch : WatchKeys)
 	{
-		Edge(PC->IsInputKeyDown(Watch.Key), Watch.bDown, Watch.Quake, Watch.Char);
+		Edge(PC->IsInputKeyDown(Watch.Key), Watch.bDown, Watch.Quake, Watch.Char, Watch.bRaw);
 	}
 	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollUp))
 	{
-		SendKey(184, true);
-		SendKey(184, false);
+		SendKey(QK_MWHEELUP, true);
+		SendKey(QK_MWHEELUP, false);
 	}
 	if (PC->WasInputKeyJustPressed(EKeys::MouseScrollDown))
 	{
-		SendKey(183, true);
-		SendKey(183, false);
+		SendKey(QK_MWHEELDOWN, true);
+		SendKey(QK_MWHEELDOWN, false);
 	}
 
 	float DX = 0.f;
