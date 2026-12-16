@@ -66,6 +66,7 @@ smoke, blood, shell, and sprite. An older picture stops after the lights.
 #define UE_FX_BLOOD	5
 #define UE_FX_SHELL	6
 #define UE_FX_SPRITE	7
+#define UE_FX_MARK	8	/* wall mark. end is origin plus the unit outward normal */
 
 #define UE_INPUT_KEY	1	/* u16 key, u8 down */
 #define UE_INPUT_MOUSE	2	/* i16 dx, i16 dy */

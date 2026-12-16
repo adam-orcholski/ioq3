@@ -16,6 +16,25 @@ import sys
 import unreal
 
 
+# Mesh-only must not invent an actor the picture level does not have, and a
+# dropped flare quad must not import as a smaller solid count.
+KNOWN_MESHES = {
+    "q3dm1": {"model0": 13105, "model0_2": 2679, "model0_blend": 208, "sky": 740},
+    "q3dm2": {
+        "model0": 22490,
+        "model0_2": 2532,
+        "model0_blend": 847,
+        "sky": 740,
+        "model1": 8,
+        "model1_blend": 4,
+        "model2": 8,
+        "model2_blend": 4,
+    },
+    "q3dm4": {"model0": 24749, "model0_blend": 2623, "sky": 744},
+    "q3dm6": {"model0": 29108, "model0_blend": 652, "sky": 744},
+}
+
+
 def quake_blend_name(material):
     extras = material.get("extras") or {}
     name = extras.get("quakeBlend", "opaque")
@@ -199,9 +218,9 @@ def find_lightmap_texture(dest):
 
 def apply_lightmaps(mesh, gltf_mesh, doc, parent, light_tex, glow_mat, glow_stats):
     # Opaque walls sample the atlas. A lightmap-plus-pulse slot uses M_Q3Glow
-    # so the last additive map keeps moving. Blends and the sky keep the glTF
-    # material. Dress still matches the slot name, and Albedo is the texture
-    # it hands to lava, the conduit, and the other replacements.
+    # so the last additive map keeps moving. Lamp flares and see-through
+    # lightmap slots are reparented after this. Dress still matches the slot
+    # name, and Albedo is the texture it hands to lava and the other replacements.
     if light_tex is None:
         return 0
     slots = mesh.get_editor_property("static_materials")
@@ -264,6 +283,151 @@ def apply_lightmaps(mesh, gltf_mesh, doc, parent, light_tex, glow_mat, glow_stat
         if channels < 2:
             fail(mesh.get_name() + " has " + str(channels) + " uv channels")
     return wired
+
+
+def sprite_mode(extras):
+    if "sprite" not in extras:
+        return 0
+    try:
+        mode = int(float(extras["sprite"]))
+    except (TypeError, ValueError):
+        fail("sprite mode is not a number")
+    if mode not in (0, 1, 2):
+        fail("sprite mode " + str(mode))
+    return mode
+
+
+def load_spike(name):
+    asset = unreal.EditorAssetLibrary.load_asset("/Game/Spike/" + name)
+    if asset is None:
+        fail(name + " is missing")
+    return asset
+
+
+def ensure_picture_materials():
+    # New parents, before the mesh replace. A bad node fails here and leaves
+    # the saved meshes alone. Lightmap and glow parents are recreated later,
+    # after the old meshes that reference them are gone.
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import make_spike_materials
+    make_spike_materials.make_q3_sprite()
+    make_spike_materials.make_q3_blend_lit()
+    make_spike_materials.make_mark()
+    make_spike_materials.make_scroll("M_ScrollBlend", unreal.BlendMode.BLEND_TRANSLUCENT, 0.08, 0.03, False)
+    make_spike_materials.make_scroll("M_ScrollAdd", unreal.BlendMode.BLEND_ADDITIVE, 0.08, 0.03, False)
+    for name in ("M_Q3Sprite", "M_Q3BlendLit", "M_MarkDecal", "M_ScrollBlend", "M_ScrollAdd"):
+        load_spike(name)
+    print("IMPORT picture materials sprite blend-lit mark scroll")
+
+
+def set_instance_blend(iface, want):
+    targets = {
+        "opaque": unreal.BlendMode.BLEND_OPAQUE,
+        "sky": unreal.BlendMode.BLEND_OPAQUE,
+        "translucent": unreal.BlendMode.BLEND_TRANSLUCENT,
+        "additive": unreal.BlendMode.BLEND_ADDITIVE,
+    }
+    overrides = iface.get_editor_property("base_property_overrides")
+    overrides.set_editor_property("override_blend_mode", True)
+    overrides.set_editor_property("blend_mode", targets[want])
+    iface.set_editor_property("base_property_overrides", overrides)
+
+
+def apply_flare_and_blend(mesh, gltf_mesh, doc, light_tex, editor):
+    # Flares stay on the blend mesh. Each quad's center is in UV channels
+    # 2 through 5. A see-through lightmap slot uses M_Q3BlendLit. A flare
+    # does not sample the atlas.
+    sprite_parent = load_spike("M_Q3Sprite")
+    blend_parent = load_spike("M_Q3BlendLit")
+    slots = mesh.get_editor_property("static_materials")
+    prims = gltf_mesh.get("primitives", [])
+    needs_sprite = False
+    needs_blend = False
+    for index, prim in enumerate(prims):
+        material = doc["materials"][prim["material"]]
+        extras = material.get("extras") or {}
+        mode = sprite_mode(extras)
+        attrs = prim.get("attributes", {})
+        if mode:
+            if extras.get("glow"):
+                fail(mesh.get_name() + " slot " + str(index) + " is a sprite and a glow")
+            for key in ("TEXCOORD_2", "TEXCOORD_3", "TEXCOORD_4", "TEXCOORD_5"):
+                if key not in attrs:
+                    fail(mesh.get_name() + " slot " + str(index) + " sprite has no " + key)
+            needs_sprite = True
+        elif extras.get("lightBlend"):
+            want = quake_blend_name(material)
+            if want == "opaque" or want == "sky":
+                fail(mesh.get_name() + " slot " + str(index) + " lightBlend is opaque")
+            if "TEXCOORD_1" not in attrs:
+                fail(mesh.get_name() + " slot " + str(index) + " lightBlend has no lightmap uv")
+            needs_blend = True
+    if needs_sprite or needs_blend:
+        channels = int(editor.get_num_uv_channels(mesh, 0))
+        if needs_sprite and channels < 6:
+            fail(mesh.get_name() + " sprite uv channels " + str(channels))
+        if needs_blend and channels < 2:
+            fail(mesh.get_name() + " lightBlend uv channels " + str(channels))
+    sprites = 0
+    blends = 0
+    for index, prim in enumerate(prims):
+        material = doc["materials"][prim["material"]]
+        extras = material.get("extras") or {}
+        mode = sprite_mode(extras)
+        lit = bool(extras.get("lightBlend")) and not mode
+        if not mode and not lit:
+            continue
+        iface = slots[index].get_editor_property("material_interface")
+        if iface is None:
+            fail(mesh.get_name() + " slot " + str(index) + " has no material")
+        albedo = albedo_texture(iface)
+        if albedo is None:
+            fail(mesh.get_name() + " slot " + str(index) + " has no albedo")
+        want = quake_blend_name(material)
+        if mode:
+            unreal.MaterialEditingLibrary.set_material_instance_parent(iface, sprite_parent)
+            if not unreal.MaterialEditingLibrary.set_material_instance_texture_parameter_value(iface, "Albedo", albedo):
+                fail(mesh.get_name() + " slot " + str(index) + " rejected sprite Albedo")
+            if not unreal.MaterialEditingLibrary.set_material_instance_scalar_parameter_value(iface, "SpriteMode", float(mode)):
+                fail(mesh.get_name() + " slot " + str(index) + " rejected SpriteMode")
+            set_instance_blend(iface, "additive" if want == "additive" else want)
+            unreal.MaterialEditingLibrary.update_material_instance(iface)
+            got = iface.get_scalar_parameter_value("SpriteMode")
+            if abs(float(got) - float(mode)) > 0.001:
+                fail(mesh.get_name() + " slot " + str(index) + " SpriteMode is " + str(got))
+            sprites += 1
+        else:
+            if light_tex is None:
+                fail(mesh.get_name() + " slot " + str(index) + " lightBlend and no atlas")
+            unreal.MaterialEditingLibrary.set_material_instance_parent(iface, blend_parent)
+            if not unreal.MaterialEditingLibrary.set_material_instance_texture_parameter_value(iface, "Albedo", albedo):
+                fail(mesh.get_name() + " slot " + str(index) + " rejected blend Albedo")
+            if not unreal.MaterialEditingLibrary.set_material_instance_texture_parameter_value(iface, "Lightmap", light_tex):
+                fail(mesh.get_name() + " slot " + str(index) + " rejected blend Lightmap")
+            if not unreal.MaterialEditingLibrary.set_material_instance_scalar_parameter_value(iface, "LightScale", 4.0):
+                fail(mesh.get_name() + " slot " + str(index) + " rejected blend LightScale")
+            set_instance_blend(iface, want)
+            unreal.MaterialEditingLibrary.update_material_instance(iface)
+            scale = iface.get_scalar_parameter_value("LightScale")
+            if abs(float(scale) - 4.0) > 0.001:
+                fail(mesh.get_name() + " slot " + str(index) + " blend LightScale is " + str(scale))
+            blends += 1
+        if not unreal.EditorAssetLibrary.save_loaded_asset(iface):
+            fail("could not save flare material on " + mesh.get_name())
+    return sprites, blends
+
+
+def doc_wants(doc, key):
+    for material in doc.get("materials", []):
+        extras = material.get("extras") or {}
+        if key == "sprite":
+            if sprite_mode(extras):
+                return True
+        elif extras.get(key):
+            return True
+    return False
 
 
 def fail(text):
@@ -873,8 +1037,16 @@ def main():
         gltf_by_name[mesh["name"]] = mesh
     if "model0" not in expected and "model0_blend" not in expected:
         fail("glTF has no model0 mesh")
+    if stem in KNOWN_MESHES:
+        known = KNOWN_MESHES[stem]
+        if set(expected) != set(known):
+            fail("mesh names " + ", ".join(sorted(expected)) + " expected " + ", ".join(sorted(known)))
+        for name, count in known.items():
+            if expected[name] != count:
+                fail(name + " solid " + str(expected[name]) + " expected " + str(count))
     image_count = len(doc.get("images", []))
 
+    ensure_picture_materials()
     run_import(gltf, dest, clear=os.environ.get("IOQ3_PORTER_MESH_ONLY") != "1")
 
     paths = unreal.EditorAssetLibrary.list_assets(dest, recursive=True, include_folder=False)
@@ -909,6 +1081,8 @@ def main():
     light_parent = lightmap_parent() if light_tex is not None else None
     report = []
     light_slots = 0
+    sprite_slots = 0
+    blend_lit_slots = 0
     glow_stats = {"n": 0, "cache": {}}
     wants_glow = any((material.get("extras") or {}).get("glow") for material in doc.get("materials", []))
     glow_mat = glow_parent() if wants_glow else None
@@ -928,6 +1102,9 @@ def main():
             fail(name + " materials " + str(len(slots)) + " primitives " + str(prims[name]))
         blend_counts = apply_quake_blend(mesh, gltf_by_name[name], doc)
         light_slots += apply_lightmaps(mesh, gltf_by_name[name], doc, light_parent, light_tex, glow_mat, glow_stats)
+        got_sprites, got_blends = apply_flare_and_blend(mesh, gltf_by_name[name], doc, light_tex, editor)
+        sprite_slots += got_sprites
+        blend_lit_slots += got_blends
         # Enabling Nanite replaces LOD 0 with a few-thousand-triangle fallback.
         # That fallback is what the picture draws, and it pulls the compiled
         # statues apart. Leave Nanite off so LOD 0 stays the full BSP mesh.
@@ -956,6 +1133,14 @@ def main():
         report.append("glow slots {0}".format(glow_stats["n"]))
         if glow_stats["n"] < 1:
             fail("glTF names a glow and no slot uses it")
+    if doc_wants(doc, "sprite"):
+        report.append("sprite slots {0}".format(sprite_slots))
+        if sprite_slots < 1:
+            fail("glTF names a sprite and no slot uses it")
+    if doc_wants(doc, "lightBlend"):
+        report.append("lightblend slots {0}".format(blend_lit_slots))
+        if blend_lit_slots < 1:
+            fail("glTF names a lit blend and no slot uses it")
     if os.environ.get("IOQ3_PORTER_MESH_ONLY") == "1":
         report.append("mesh only, picture level left in place")
         write_report(gltf, stem, report)

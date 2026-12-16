@@ -18,6 +18,8 @@
 #include "NiagaraSystem.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
+#include "Components/DecalComponent.h"
+#include "StaticMeshResources.h"
 #include "Sockets.h"
 #include "SocketSubsystem.h"
 #include "IPAddress.h"
@@ -43,6 +45,7 @@ namespace
 	constexpr int32 FxBlood = 5;
 	constexpr int32 FxShell = 6;
 	constexpr int32 FxSprite = 7;
+	constexpr int32 FxMark = 8;
 
 	UTexture2D* MakeRgbaTexture(UObject* Outer, int32 W, int32 H, const uint8* Rgba)
 	{
@@ -508,6 +511,33 @@ UMaterialInterface* ASpikeReceiver::FxMaterialFor(int32 Handle, bool bBlend)
 		Images[Handle]);
 	ModelMaterials.Add(Material);
 	Cache[Handle] = Material;
+	return Material;
+}
+
+UMaterialInterface* ASpikeReceiver::MarkMaterialFor(int32 Handle, bool bEnergy)
+{
+	if (!Images.IsValidIndex(Handle) || !Images[Handle])
+	{
+		return nullptr;
+	}
+	if (MarkByImage.Num() <= Handle)
+	{
+		MarkByImage.SetNum(Handle + 1);
+	}
+	if (MarkByImage[Handle])
+	{
+		return MarkByImage[Handle];
+	}
+	const TCHAR* Parent = bEnergy
+		? TEXT("/Game/Spike/M_MarkEnergy.M_MarkEnergy")
+		: TEXT("/Game/Spike/M_MarkDecal.M_MarkDecal");
+	UMaterialInstanceDynamic* Material = SpikeTex(this, Parent, Images[Handle]);
+	if (!Material)
+	{
+		return nullptr;
+	}
+	ModelMaterials.Add(Material);
+	MarkByImage[Handle] = Material;
 	return Material;
 }
 
@@ -1325,7 +1355,7 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 				const float Ex = ReadF32(P, End, Ok);
 				const float Ey = ReadF32(P, End, Ok);
 				const float Ez = ReadF32(P, End, Ok);
-				if (!Ok || Kind < FxRail || Kind > FxSprite)
+				if (!Ok || Kind < FxRail || Kind > FxMark)
 				{
 					continue;
 				}
@@ -1382,6 +1412,10 @@ void ASpikeReceiver::ApplyFx()
 				Slot.Niagara->SetVisibility(false);
 				Slot.bOn = false;
 			}
+			if (Slot.Decal)
+			{
+				Slot.Decal->SetVisibility(false);
+			}
 		}
 		return;
 	}
@@ -1413,10 +1447,75 @@ void ASpikeReceiver::ApplyFx()
 				Slot.Niagara->Deactivate();
 				Slot.Niagara->SetVisibility(false);
 			}
+			if (Slot.Decal)
+			{
+				Slot.Decal->SetVisibility(false);
+			}
 			Slot.bOn = false;
 			continue;
 		}
 		const FSpikeFx& One = Fx[i];
+		if (One.Kind == FxMark)
+		{
+			Slot.Mesh->SetVisibility(false);
+			if (Slot.Niagara)
+			{
+				Slot.Niagara->Deactivate();
+				Slot.Niagara->SetVisibility(false);
+				Slot.bOn = false;
+			}
+			const FVector Outward = (One.End - One.Origin).GetSafeNormal();
+			if (Outward.IsNearlyZero() || One.Radius < 1.f)
+			{
+				if (Slot.Decal)
+				{
+					Slot.Decal->SetVisibility(false);
+				}
+				continue;
+			}
+			if (!Slot.Decal)
+			{
+				Slot.Decal = NewObject<UDecalComponent>(this);
+				Slot.Decal->SetupAttachment(GetRootComponent());
+				Slot.Decal->SetUsingAbsoluteLocation(true);
+				Slot.Decal->SetUsingAbsoluteRotation(true);
+				Slot.Decal->SetUsingAbsoluteScale(true);
+				Slot.Decal->RegisterComponent();
+				Slot.Decal->SetFadeScreenSize(0.f);
+			}
+			const float Half = FMath::Max(One.Radius, 1.f);
+			const FVector Size(16.f, Half, Half);
+			Slot.Decal->SetWorldLocation(One.Origin);
+			Slot.Decal->SetWorldRotation(FRotationMatrix::MakeFromX(Outward).Rotator());
+			Slot.Decal->SetWorldScale3D(FVector::OneVector);
+			if (!Slot.Decal->DecalSize.Equals(Size, 0.5f))
+			{
+				Slot.Decal->DecalSize = Size;
+				Slot.Decal->MarkRenderStateDirty();
+			}
+			const bool bEnergy = One.Rotation > 0.5f;
+			UMaterialInterface* MarkMat = One.Image > 0 ? MarkMaterialFor(One.Image, bEnergy) : nullptr;
+			if (MarkMat && Slot.Decal->GetDecalMaterial() != MarkMat)
+			{
+				Slot.Decal->SetDecalMaterial(MarkMat);
+			}
+			if (!Slot.Decal->DecalColor.Equals(One.Color))
+			{
+				Slot.Decal->SetDecalColor(One.Color);
+			}
+			Slot.Decal->SetVisibility(MarkMat != nullptr);
+			static bool bLoggedMark = false;
+			if (!bLoggedMark)
+			{
+				bLoggedMark = true;
+				UE_LOG(LogTemp, Display, TEXT("ioq3 spike: mark decal r %.1f energy %d"), One.Radius, bEnergy ? 1 : 0);
+			}
+			continue;
+		}
+		if (Slot.Decal)
+		{
+			Slot.Decal->SetVisibility(false);
+		}
 		TArray<FVector> Verts;
 		TArray<int32> Indices;
 		TArray<FVector> Normals;
@@ -1677,6 +1776,55 @@ static void SetBannerWave(UMaterialInstanceDynamic* Mid, bool bTwoWaves)
 	Mid->SetScalarParameterValue(TEXT("Spread2"), 0.01f);
 }
 
+static void LogSpriteUvs(UStaticMeshComponent* Mesh)
+{
+	UStaticMesh* Asset = Mesh->GetStaticMesh();
+	const FStaticMeshRenderData* RenderData = Asset ? Asset->GetRenderData() : nullptr;
+	if (!RenderData || RenderData->LODResources.Num() == 0)
+	{
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: sprite uv missing render data"));
+		return;
+	}
+	const FStaticMeshLODResources& LOD = RenderData->LODResources[0];
+	const FStaticMeshVertexBuffer& VB = LOD.VertexBuffers.StaticMeshVertexBuffer;
+	const FPositionVertexBuffer& Pos = LOD.VertexBuffers.PositionVertexBuffer;
+	const uint32 Channels = VB.GetNumTexCoords();
+	const FIndexArrayView Indices = LOD.IndexBuffer.GetArrayView();
+	int32 Logged = 0;
+	for (const FStaticMeshSection& Section : LOD.Sections)
+	{
+		if (Logged >= 2 || Section.NumTriangles < 1 || Section.FirstIndex + 2 >= (uint32)Indices.Num())
+		{
+			continue;
+		}
+		UMaterialInterface* Mat = Mesh->GetMaterial(Section.MaterialIndex);
+		float Mode = 0.f;
+		if (!Mat || !Mat->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("SpriteMode")), Mode) || Mode < 0.5f)
+		{
+			continue;
+		}
+		const UMaterial* Base = Mat->GetMaterial();
+		const uint32 I0 = Indices[Section.FirstIndex];
+		const uint32 I1 = Indices[Section.FirstIndex + 1];
+		const uint32 I2 = Indices[Section.FirstIndex + 2];
+		const FVector2f UV2 = Channels > 2 ? VB.GetVertexUV(I0, 2) : FVector2f::ZeroVector;
+		const FVector2f UV3 = Channels > 3 ? VB.GetVertexUV(I0, 3) : FVector2f::ZeroVector;
+		const FVector2f A2 = Channels > 2 ? VB.GetVertexUV(I1, 2) : FVector2f::ZeroVector;
+		const FVector2f B2 = Channels > 2 ? VB.GetVertexUV(I2, 2) : FVector2f::ZeroVector;
+		const FVector2f A3 = Channels > 3 ? VB.GetVertexUV(I1, 3) : FVector2f::ZeroVector;
+		const FVector2f B3 = Channels > 3 ? VB.GetVertexUV(I2, 3) : FVector2f::ZeroVector;
+		const FVector3f P = Pos.VertexPosition(I0);
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: sprite slot %d mode %.0f always %d eval %d ch %u tri %u"),
+			Section.MaterialIndex, Mode, (Base && Base->bAlwaysEvaluateWorldPositionOffset) ? 1 : 0,
+			Mesh->bEvaluateWorldPositionOffset ? 1 : 0, Channels, Section.NumTriangles);
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: sprite uv2 %.4f %.4f | %.4f %.4f | %.4f %.4f"),
+			UV2.X, UV2.Y, A2.X, A2.Y, B2.X, B2.Y);
+		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: sprite uv3 %.4f %.4f | %.4f %.4f | %.4f %.4f pos %.1f %.1f %.1f"),
+			UV3.X, UV3.Y, A3.X, A3.Y, B3.X, B3.Y, P.X, P.Y, P.Z);
+		Logged++;
+	}
+}
+
 void ASpikeReceiver::DressPorter(ULevel* Level)
 {
 	if (!Level || bPorterDressed)
@@ -1692,7 +1840,9 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 	int32 Flames = 0;
 	int32 Screens = 0;
 	int32 Conduits = 0;
+	int32 Sprites = 0;
 	UTexture* FireTex = LoadObject<UTexture>(nullptr, TEXT("/Game/Porter/Shared/T_FireGorre.T_FireGorre"));
+	UTexture* DoorRing = LoadObject<UTexture>(nullptr, TEXT("/Game/Porter/Shared/T_DoorRing.T_DoorRing"));
 	UTexture* FlameFrames[8];
 	UTexture* LetterFrames[5];
 	const bool bFlameFrames = LoadSeries(FlameFrames, 8, TEXT("T_Flame"));
@@ -1757,12 +1907,18 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 		}
 		bool bLava = false;
 		bool bWave = false;
+		bool bSprite = false;
 		for (int32 Slot = 0; Slot < Mesh->GetNumMaterials(); Slot++)
 		{
 			UMaterialInterface* Src = Mesh->GetMaterial(Slot);
 			if (!Src)
 			{
 				continue;
+			}
+			float SpriteMode = 0.f;
+			if (Src->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("SpriteMode")), SpriteMode) && SpriteMode > 0.5f)
+			{
+				bSprite = true;
 			}
 			/* lavahell is on the opaque world mesh. turb 0 .2 0 .1, not a scroll. */
 			if (SlotNameHas(Src, TEXT("lava")))
@@ -1782,10 +1938,19 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 			float FireFreq = 1.f;
 			if (FireTex && FireSheet(Src, FireScale, FireFreq))
 			{
-				UMaterialInstanceDynamic* Mid = SpikeTex(this, TEXT("/Game/Spike/M_FireSheet.M_FireSheet"), FirstTexture(Src));
+				const bool bKillDoor = DoorRing && SlotNameHas(Src, TEXT("killblockgeomtrn"));
+				UMaterialInstanceDynamic* Mid = SpikeTex(
+					this,
+					bKillDoor ? TEXT("/Game/Spike/M_KillDoor.M_KillDoor") : TEXT("/Game/Spike/M_FireSheet.M_FireSheet"),
+					FirstTexture(Src));
 				if (Mid)
 				{
 					Mid->SetTextureParameterValue(TEXT("Fire"), FireTex);
+					if (bKillDoor)
+					{
+						Mid->SetTextureParameterValue(TEXT("Ring"), DoorRing);
+						Mid->SetTextureParameterValue(TEXT("RingB"), DoorRing);
+					}
 					Mid->SetScalarParameterValue(TEXT("Scale"), FireScale);
 					Mid->SetScalarParameterValue(TEXT("TurbFreq"), FireFreq);
 					/* The carved door's lightmap modulates the fire composite.
@@ -1877,13 +2042,27 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 			{
 				continue;
 			}
+			float ScrollScale = 1.f;
+			UTexture* ScrollLight = nullptr;
+			if (Src->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("LightScale")), ScrollScale)
+				&& Src->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("Lightmap")), ScrollLight)
+				&& ScrollLight)
+			{
+				Mid->SetTextureParameterValue(TEXT("Lightmap"), ScrollLight);
+				Mid->SetScalarParameterValue(TEXT("LightScale"), ScrollScale);
+			}
 			Mesh->SetMaterial(Slot, Mid);
 			ModelMaterials.Add(Mid);
 			Scrolled++;
 		}
-		if (bLava || bWave)
+		if (bLava || bWave || bSprite)
 		{
 			Mesh->SetEvaluateWorldPositionOffset(true);
+			if (bSprite)
+			{
+				Sprites++;
+				LogSpriteUvs(Mesh);
+			}
 		}
 	}
 	if (FogVolumes.Num() > 0 && Camera && !FogMaterial)
@@ -1895,6 +2074,7 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 		}
 	}
 	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: dressed fog %d scroll %d lava %d fire %d banner %d flame %d screen %d conduit %d"), FogVolumes.Num(), Scrolled, Lava, Fires, Banners, Flames, Screens, Conduits);
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: sprite wpo %d"), Sprites);
 }
 
 void ASpikeReceiver::ApplyFog()

@@ -533,6 +533,10 @@ typedef struct expPrim_s {
 	char	source[12];
 	char	odd[32];
 	porterGlow_t	glow;
+	/* 1 autosprite, 2 autosprite2. 0 is a baked quad. */
+	int	sprite;
+	/* A see-through shader that still multiplies by the lightmap. */
+	int	lightBlend;
 } expPrim_t;
 
 typedef struct porterShader_s {
@@ -544,6 +548,8 @@ typedef struct porterShader_s {
 	float	fogColor[3];
 	float	fogDepth;
 	porterGlow_t	glow;
+	int	sprite;
+	int	lightBlend;
 } porterShader_t;
 
 typedef struct expMesh_s {
@@ -574,6 +580,9 @@ typedef struct expSlot_s {
 	char	family[16];
 	char	uri[160];
 	porterGlow_t	glow;
+	int	sprite;
+	int	lightBlend;
+	int	spriteOff;
 	int	posOff;
 	int	nrmOff;
 	int	uvOff;
@@ -893,6 +902,8 @@ static void PorterDescribe( const porterShader_t *tab, int count, expPrim_t *pri
 		Q_strncpyz( prim->odd, hit->odd, sizeof( prim->odd ) );
 		prim->glow = hit->glow;
 		prim->glow.uri[0] = '\0';
+		prim->sprite = hit->sprite;
+		prim->lightBlend = hit->lightBlend;
 		return;
 	}
 	Q_strncpyz( prim->family, "opaque", sizeof( prim->family ) );
@@ -1059,6 +1070,7 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 		int depth;
 		int rank = 0;
 		int deform = 0;
+		int sprite = 0;
 		int turb = 0;
 		int anim = 0;
 		int named = 0;
@@ -1130,7 +1142,17 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 			} else if ( !Q_stricmp( key, "skyparms" ) ) {
 				rank = 3;
 			} else if ( !Q_stricmp( key, "deformvertexes" ) ) {
+				char arg[64];
 				deform = 1;
+				/* autoSprite2 shares a prefix with autoSprite. The argument
+				   stays on this line. Wave and bulge deforms are not sprites. */
+				if ( PorterLineArg( &p, arg, (int)sizeof( arg ) ) ) {
+					if ( !Q_stricmp( arg, "autosprite2" ) ) {
+						sprite = 2;
+					} else if ( !Q_stricmp( arg, "autosprite" ) ) {
+						sprite = 1;
+					}
+				}
 			} else if ( !Q_stricmp( key, "tcmod" ) ) {
 				char arg[64];
 				PorterArg( &p, &depth, arg, (int)sizeof( arg ) );
@@ -1329,6 +1351,10 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 		PorterOddText( rec.odd, (int)sizeof( rec.odd ), deform, turb, anim );
 		rec.hasFog = hasFog;
 		rec.glow = glow;
+		rec.sprite = sprite;
+		/* Opaque lightmap slots already sample the atlas. What stays
+		   see-through and still had a lightmap stage is a lit blend. */
+		rec.lightBlend = ( sawFilter && rank >= 1 && rank < 3 ) ? 1 : 0;
 		if ( hasFog ) {
 			rec.fogColor[0] = fogColor[0];
 			rec.fogColor[1] = fogColor[1];
@@ -1435,6 +1461,404 @@ static int PorterSlotMatches( const expSlot_t *slot, const expPrim_t *prim, int 
 	if ( strcmp( tex, slot->texture ) != 0 || strcmp( prim->family, slot->family ) != 0 || !PorterGlowSame( &slot->glow, &prim->glow ) ) {
 		return 0;
 	}
+	/* A flare quad and a lit grate must not share a slot with a plain surface. */
+	if ( slot->sprite != prim->sprite || slot->lightBlend != prim->lightBlend ) {
+		return 0;
+	}
+	return 1;
+}
+
+static int PorterReadAt( const porterBlob_t *bin, int off, const void *unused, int bytes, void *dst ) {
+	(void)unused;
+	if ( off < 0 || bytes < 0 || off > bin->n || bytes > bin->n - off ) {
+		return 0;
+	}
+	memcpy( dst, bin->data + off, (size_t)bytes );
+	return 1;
+}
+
+static void PorterSortIds( unsigned *ids, int n ) {
+	int i;
+	for ( i = 1; i < n; i++ ) {
+		unsigned x = ids[i];
+		int j = i;
+		while ( j > 0 && ids[j - 1] > x ) {
+			ids[j] = ids[j - 1];
+			j--;
+		}
+		ids[j] = x;
+	}
+}
+
+static int PorterIdRank( const unsigned *ids, int n, unsigned id ) {
+	int i;
+	for ( i = 0; i < n; i++ ) {
+		if ( ids[i] == id ) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+/* One quad per six indices, with its own center. Shared corners cannot hold
+   two centers, so each quad gets four new vertices. Positions stay the baked
+   corners: the solid triangle count does not change, and WPO moves them.
+   The blob stores four planar VEC2 streams, which is how the glTF writer
+   slices spriteOff. TEXCOORD_2 is (gltfX, gltfY) and TEXCOORD_3 is (gltfZ,
+   radius or signed half). The material rebuilds local cm as
+   (u2.x, u3.x, u2.y) * 100. */
+static int PorterFillSpriteSlot( porterBlob_t *bin, const expMesh_t *mesh, expSlot_t *slot, const expPrim_t *prims, int *quads ) {
+	static const int edgeVerts[6][2] = {
+		{ 0, 1 }, { 0, 2 }, { 0, 3 }, { 1, 2 }, { 1, 3 }, { 2, 3 }
+	};
+	static const unsigned stamp[6] = { 0, 3, 1, 3, 2, 1 };
+	int total = 0;
+	int p;
+	int hasLm = mesh->lmOff >= 0;
+	int maxVerts;
+	int used = 0;
+	int idxN = 0;
+	float *pos;
+	float *nrm;
+	float *uv;
+	float *lm;
+	float *spr;
+	unsigned *idx;
+	for ( p = 0; p < mesh->primCount; p++ ) {
+		const expPrim_t *prim = &prims[mesh->prim0 + p];
+		if ( !PorterSlotMatches( slot, prim, slot->opaque ) ) {
+			continue;
+		}
+		total += prim->idxCount;
+	}
+	if ( total <= 0 ) {
+		return 0;
+	}
+	maxVerts = total > 0 ? total : 1;
+	pos = (float *)malloc( (size_t)maxVerts * 3 * sizeof( float ) );
+	nrm = (float *)malloc( (size_t)maxVerts * 3 * sizeof( float ) );
+	uv = (float *)malloc( (size_t)maxVerts * 2 * sizeof( float ) );
+	lm = hasLm ? (float *)malloc( (size_t)maxVerts * 2 * sizeof( float ) ) : NULL;
+	spr = (float *)malloc( (size_t)maxVerts * 8 * sizeof( float ) );
+	idx = (unsigned *)malloc( (size_t)( total > 0 ? total : 1 ) * sizeof( unsigned ) );
+	if ( !pos || !nrm || !uv || !spr || !idx || ( hasLm && !lm ) ) {
+		free( pos );
+		free( nrm );
+		free( uv );
+		free( lm );
+		free( spr );
+		free( idx );
+		fprintf( stderr, "out of memory\n" );
+		return -1;
+	}
+	slot->pmin[0] = slot->pmin[1] = slot->pmin[2] = 1e30f;
+	slot->pmax[0] = slot->pmax[1] = slot->pmax[2] = -1e30f;
+	for ( p = 0; p < mesh->primCount; p++ ) {
+		const expPrim_t *prim = &prims[mesh->prim0 + p];
+		int cursor = 0;
+		if ( !PorterSlotMatches( slot, prim, slot->opaque ) ) {
+			continue;
+		}
+		if ( prim->idxCount % 6 != 0 ) {
+			fprintf( stderr, "sprite %s index count %d is not a set of quads\n", slot->texture, prim->idxCount );
+		}
+		while ( cursor + 2 < prim->idxCount ) {
+			int group = ( prim->idxCount - cursor ) >= 6 ? 6 : 3;
+			unsigned st[6];
+			unsigned order[6];
+			int nunique = 0;
+			int t;
+			int good;
+			int base;
+			float corner[6][3];
+			float srcUv[6][2];
+			float srcLm[6][2];
+			float srcNrm[6][3];
+			int a;
+			if ( group == 3 && ( ( prim->idxCount - cursor ) % 3 ) != 0 ) {
+				break;
+			}
+			memset( st, 0, sizeof( st ) );
+			for ( t = 0; t < group; t++ ) {
+				if ( !PorterReadAt( bin, prim->idxOff + ( cursor + t ) * (int)sizeof( unsigned ), NULL, (int)sizeof( unsigned ), &st[t] ) || st[t] >= (unsigned)mesh->verts ) {
+					free( pos );
+					free( nrm );
+					free( uv );
+					free( lm );
+					free( spr );
+					free( idx );
+					fprintf( stderr, "sprite index is out of range\n" );
+					return -1;
+				}
+				if ( PorterIdRank( order, nunique, st[t] ) < 0 ) {
+					if ( nunique < 6 ) {
+						order[nunique++] = st[t];
+					}
+				}
+			}
+			cursor += group;
+			good = slot->sprite == 1 || slot->sprite == 2;
+			if ( group != 6 || nunique != 4 ) {
+				good = 0;
+			}
+			PorterSortIds( order, nunique );
+			base = used;
+			if ( used + ( nunique > 0 ? nunique : 1 ) > maxVerts || idxN + group > total ) {
+				free( pos );
+				free( nrm );
+				free( uv );
+				free( lm );
+				free( spr );
+				free( idx );
+				fprintf( stderr, "sprite slot overflow\n" );
+				return -1;
+			}
+			for ( t = 0; t < nunique; t++ ) {
+				float xyz[3];
+				float nrm3[3];
+				float st2[2];
+				float lm2[2];
+				if ( !PorterReadAt( bin, mesh->posOff + (int)order[t] * 12, NULL, 12, xyz ) ||
+					!PorterReadAt( bin, mesh->nrmOff + (int)order[t] * 12, NULL, 12, nrm3 ) ||
+					!PorterReadAt( bin, mesh->uvOff + (int)order[t] * 8, NULL, 8, st2 ) ||
+					( hasLm && !PorterReadAt( bin, mesh->lmOff + (int)order[t] * 8, NULL, 8, lm2 ) ) ) {
+					free( pos );
+					free( nrm );
+					free( uv );
+					free( lm );
+					free( spr );
+					free( idx );
+					fprintf( stderr, "sprite vertex is out of range\n" );
+					return -1;
+				}
+				memcpy( corner[t], xyz, sizeof( xyz ) );
+				memcpy( srcNrm[t], nrm3, sizeof( nrm3 ) );
+				memcpy( srcUv[t], st2, sizeof( st2 ) );
+				if ( hasLm ) {
+					memcpy( srcLm[t], lm2, sizeof( lm2 ) );
+				}
+			}
+			if ( good && slot->sprite == 2 ) {
+				/* Original tess order is the sorted vertex ids. Stored
+				   triangles are A, C, B. Unswap before Quake's edge walk. */
+				unsigned orig[6];
+				int localOrig[6];
+				float mid[2][3];
+				float major[3];
+				float lengths[2];
+				int nums[2];
+				int j;
+				int k;
+				orig[0] = st[0];
+				orig[1] = st[2];
+				orig[2] = st[1];
+				orig[3] = st[3];
+				orig[4] = st[5];
+				orig[5] = st[4];
+				for ( t = 0; t < 6; t++ ) {
+					localOrig[t] = PorterIdRank( order, 4, orig[t] );
+					if ( localOrig[t] < 0 ) {
+						good = 0;
+					}
+				}
+				nums[0] = nums[1] = 0;
+				lengths[0] = lengths[1] = 1e30f;
+				if ( good ) {
+					for ( j = 0; j < 6; j++ ) {
+						float delta[3];
+						float len;
+						delta[0] = corner[edgeVerts[j][0]][0] - corner[edgeVerts[j][1]][0];
+						delta[1] = corner[edgeVerts[j][0]][1] - corner[edgeVerts[j][1]][1];
+						delta[2] = corner[edgeVerts[j][0]][2] - corner[edgeVerts[j][1]][2];
+						len = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+						if ( len < lengths[0] ) {
+							nums[1] = nums[0];
+							lengths[1] = lengths[0];
+							nums[0] = j;
+							lengths[0] = len;
+						} else if ( len < lengths[1] ) {
+							nums[1] = j;
+							lengths[1] = len;
+						}
+					}
+					for ( j = 0; j < 2; j++ ) {
+						int e0 = edgeVerts[nums[j]][0];
+						int e1 = edgeVerts[nums[j]][1];
+						mid[j][0] = 0.5f * ( corner[e0][0] + corner[e1][0] );
+						mid[j][1] = 0.5f * ( corner[e0][1] + corner[e1][1] );
+						mid[j][2] = 0.5f * ( corner[e0][2] + corner[e1][2] );
+					}
+					major[0] = mid[1][0] - mid[0][0];
+					major[1] = mid[1][1] - mid[0][1];
+					major[2] = mid[1][2] - mid[0][2];
+					for ( t = 0; t < 4; t++ ) {
+						float *s = spr + ( base + t ) * 8;
+						s[0] = corner[t][0];
+						s[1] = corner[t][1];
+						s[2] = corner[t][2];
+						s[3] = 0.0f;
+						s[4] = major[0];
+						s[5] = major[1];
+						s[6] = major[2];
+						s[7] = 0.0f;
+					}
+					for ( j = 0; j < 2; j++ ) {
+						int e0 = edgeVerts[nums[j]][0];
+						int e1 = edgeVerts[nums[j]][1];
+						float half = 0.5f * sqrtf( lengths[j] );
+						int found = 0;
+						float s0;
+						float s1;
+						for ( k = 0; k < 5; k++ ) {
+							if ( localOrig[k] == e0 && localOrig[k + 1] == e1 ) {
+								found = 1;
+								break;
+							}
+						}
+						s0 = found ? -half : half;
+						s1 = found ? half : -half;
+						spr[( base + e0 ) * 8 + 0] = mid[j][0];
+						spr[( base + e0 ) * 8 + 1] = mid[j][1];
+						spr[( base + e0 ) * 8 + 2] = mid[j][2];
+						spr[( base + e0 ) * 8 + 3] = s0;
+						spr[( base + e1 ) * 8 + 0] = mid[j][0];
+						spr[( base + e1 ) * 8 + 1] = mid[j][1];
+						spr[( base + e1 ) * 8 + 2] = mid[j][2];
+						spr[( base + e1 ) * 8 + 3] = s1;
+					}
+				}
+			}
+			for ( t = 0; t < nunique; t++ ) {
+				int dst = base + t;
+				float *s = spr + dst * 8;
+				memcpy( pos + dst * 3, corner[t], 12 );
+				memcpy( nrm + dst * 3, srcNrm[t], 12 );
+				if ( good && slot->sprite == 1 ) {
+					static const float stampUv[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+					uv[dst * 2] = stampUv[t][0];
+					uv[dst * 2 + 1] = stampUv[t][1];
+				} else {
+					uv[dst * 2] = srcUv[t][0];
+					uv[dst * 2 + 1] = srcUv[t][1];
+				}
+				if ( hasLm ) {
+					lm[dst * 2] = srcLm[t][0];
+					lm[dst * 2 + 1] = srcLm[t][1];
+				}
+				if ( !( good && slot->sprite == 2 ) ) {
+					float center[3];
+					float radius = 0.0f;
+					if ( good && slot->sprite == 1 ) {
+						center[0] = 0.25f * ( corner[0][0] + corner[1][0] + corner[2][0] + corner[3][0] );
+						center[1] = 0.25f * ( corner[0][1] + corner[1][1] + corner[2][1] + corner[3][1] );
+						center[2] = 0.25f * ( corner[0][2] + corner[1][2] + corner[2][2] + corner[3][2] );
+						{
+							float dx = corner[0][0] - center[0];
+							float dy = corner[0][1] - center[1];
+							float dz = corner[0][2] - center[2];
+							radius = sqrtf( dx * dx + dy * dy + dz * dz ) * 0.70710678f;
+						}
+					} else {
+						center[0] = corner[t][0];
+						center[1] = corner[t][1];
+						center[2] = corner[t][2];
+					}
+					s[0] = center[0];
+					s[1] = center[1];
+					s[2] = center[2];
+					s[3] = radius;
+					s[4] = s[5] = s[6] = s[7] = 0.0f;
+				}
+				for ( a = 0; a < 3; a++ ) {
+					if ( pos[dst * 3 + a] < slot->pmin[a] ) {
+						slot->pmin[a] = pos[dst * 3 + a];
+					}
+					if ( pos[dst * 3 + a] > slot->pmax[a] ) {
+						slot->pmax[a] = pos[dst * 3 + a];
+					}
+				}
+			}
+			used += nunique;
+			if ( good && slot->sprite == 1 ) {
+				for ( t = 0; t < 6; t++ ) {
+					idx[idxN++] = (unsigned)( base + stamp[t] );
+				}
+				if ( quads ) {
+					( *quads )++;
+				}
+			} else {
+				for ( t = 0; t < group; t++ ) {
+					int rank = PorterIdRank( order, nunique, st[t] );
+					if ( rank < 0 || rank >= nunique ) {
+						free( pos );
+						free( nrm );
+						free( uv );
+						free( lm );
+						free( spr );
+						free( idx );
+						fprintf( stderr, "sprite index remap failed\n" );
+						return -1;
+					}
+					idx[idxN++] = (unsigned)( base + rank );
+				}
+				if ( good && quads ) {
+					( *quads )++;
+				}
+			}
+		}
+	}
+	if ( used <= 0 || idxN <= 0 ) {
+		free( pos );
+		free( nrm );
+		free( uv );
+		free( lm );
+		free( spr );
+		free( idx );
+		return 0;
+	}
+	slot->verts = used;
+	slot->idxCount = idxN;
+	slot->posOff = PorterBlobAdd( bin, pos, used * 12 );
+	slot->nrmOff = PorterBlobAdd( bin, nrm, used * 12 );
+	slot->uvOff = PorterBlobAdd( bin, uv, used * 8 );
+	slot->lmOff = hasLm ? PorterBlobAdd( bin, lm, used * 8 ) : -1;
+	{
+		/* spr[] is interleaved per vertex. The writer emits four planar
+		   VEC2 views of verts*8 bytes each. */
+		float *planar = (float *)malloc( (size_t)used * 8 * sizeof( float ) );
+		int v;
+		if ( !planar ) {
+			free( pos );
+			free( nrm );
+			free( uv );
+			free( lm );
+			free( spr );
+			free( idx );
+			fprintf( stderr, "out of memory\n" );
+			return -1;
+		}
+		for ( v = 0; v < used; v++ ) {
+			const float *s = spr + v * 8;
+			int ch;
+			for ( ch = 0; ch < 4; ch++ ) {
+				planar[( ch * used + v ) * 2] = s[ch * 2];
+				planar[( ch * used + v ) * 2 + 1] = s[ch * 2 + 1];
+			}
+		}
+		slot->spriteOff = PorterBlobAdd( bin, planar, used * 32 );
+		free( planar );
+	}
+	slot->idxOff = PorterBlobAdd( bin, idx, idxN * (int)sizeof( unsigned ) );
+	free( pos );
+	free( nrm );
+	free( uv );
+	free( lm );
+	free( spr );
+	free( idx );
+	if ( slot->posOff < 0 || slot->nrmOff < 0 || slot->uvOff < 0 || slot->spriteOff < 0 || slot->idxOff < 0 || ( hasLm && slot->lmOff < 0 ) ) {
+		fprintf( stderr, "out of memory\n" );
+		return -1;
+	}
 	return 1;
 }
 
@@ -1442,6 +1866,9 @@ static int PorterSlotMatches( const expSlot_t *slot, const expPrim_t *prim, int 
 static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int numMeshes, const expPrim_t *prims, expSlot_t *slots, int maxSlots, int *outCount ) {
 	int mi;
 	int part;
+	int spriteQuads = 0;
+	int lightBlendSlots = 0;
+	int s;
 	*outCount = 0;
 	for ( mi = 0; mi < numMeshes; mi++ ) {
 		for ( part = 0; part < 2; part++ ) {
@@ -1460,7 +1887,7 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 					continue;
 				}
 				for ( s = begin; s < *outCount; s++ ) {
-					if ( strcmp( slots[s].texture, tex ) == 0 && strcmp( slots[s].family, prim->family ) == 0 && PorterGlowSame( &slots[s].glow, &prim->glow ) ) {
+					if ( PorterSlotMatches( &slots[s], prim, wantOpaque ) ) {
 						found = 1;
 						break;
 					}
@@ -1479,11 +1906,27 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 				Q_strncpyz( slots[*outCount].family, prim->family, sizeof( slots[*outCount].family ) );
 				slots[*outCount].glow = prim->glow;
 				slots[*outCount].glow.uri[0] = '\0';
+				slots[*outCount].sprite = prim->sprite;
+				slots[*outCount].lightBlend = prim->lightBlend;
+				slots[*outCount].spriteOff = -1;
 				( *outCount )++;
 			}
 			for ( s = begin; s < *outCount; s++ ) {
 				expSlot_t *slot = &slots[s];
 				int verts = meshes[mi].verts;
+				int filled;
+				if ( slot->sprite ) {
+					filled = PorterFillSpriteSlot( bin, &meshes[mi], slot, prims, &spriteQuads );
+					if ( filled < 0 ) {
+						return 0;
+					}
+					if ( !filled ) {
+						memmove( &slots[s], &slots[s + 1], (size_t)( *outCount - s - 1 ) * sizeof( *slots ) );
+						( *outCount )--;
+						s--;
+					}
+					continue;
+				}
 				int *remap;
 				int used = 0;
 				int total = 0;
@@ -1609,6 +2052,13 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 			}
 		}
 	}
+	for ( s = 0; s < *outCount; s++ ) {
+		if ( slots[s].lightBlend ) {
+			lightBlendSlots++;
+		}
+	}
+	printf( "sprite quads %d\n", spriteQuads );
+	printf( "lightblend slots %d\n", lightBlendSlots );
 	return 1;
 }
 
@@ -2402,10 +2852,42 @@ static int PorterWriteLightmap( const unsigned char *bsp, int bspSize, const cha
 }
 
 static int PorterSlotStride( const expSlot_t *slot ) {
-	return slot->lmOff >= 0 ? 5 : 4;
+	int n = 4;
+	if ( slot->lmOff >= 0 ) {
+		n++;
+	}
+	if ( slot->sprite ) {
+		n += 4;
+	}
+	return n;
 }
 
-static int PorterWriteMaterialTail( porterText_t *json, const char *alpha, const char *family, const porterGlow_t *glow ) {
+static int PorterWriteAttributes( porterText_t *json, int primFirst, int acc, const expSlot_t *slot, int mat ) {
+	int cursor = acc + 3;
+	if ( !PorterTextAddf( json, "%s{\"attributes\": {\"POSITION\": %d, \"NORMAL\": %d, \"TEXCOORD_0\": %d", primFirst ? "" : ", ", acc, acc + 1, acc + 2 ) ) {
+		return 0;
+	}
+	if ( slot->lmOff >= 0 ) {
+		if ( !PorterTextAddf( json, ", \"TEXCOORD_1\": %d", cursor ) ) {
+			return 0;
+		}
+		cursor++;
+	} else if ( slot->sprite ) {
+		/* Alias the albedo uv so TEXCOORD_2 stays channel 2 when a quad has no lightmap. */
+		if ( !PorterTextAddf( json, ", \"TEXCOORD_1\": %d", acc + 2 ) ) {
+			return 0;
+		}
+	}
+	if ( slot->sprite ) {
+		if ( !PorterTextAddf( json, ", \"TEXCOORD_2\": %d, \"TEXCOORD_3\": %d, \"TEXCOORD_4\": %d, \"TEXCOORD_5\": %d", cursor, cursor + 1, cursor + 2, cursor + 3 ) ) {
+			return 0;
+		}
+		cursor += 4;
+	}
+	return PorterTextAddf( json, "}, \"indices\": %d, \"material\": %d, \"extras\": {\"family\": ", cursor, mat );
+}
+
+static int PorterWriteMaterialTail( porterText_t *json, const char *alpha, const char *family, const porterGlow_t *glow, int sprite, int lightBlend ) {
 	if ( !PorterTextAddf( json, ", \"alphaMode\": \"%s\", \"extras\": {\"quakeBlend\": \"%s\"", alpha, family ) ) {
 		return 0;
 	}
@@ -2420,6 +2902,16 @@ static int PorterWriteMaterialTail( porterText_t *json, const char *alpha, const
 			glow->scale[0], glow->scale[1],
 			glow->stretch,
 			glow->stretchBase, glow->stretchAmp, glow->stretchPhase, glow->stretchFreq ) ) {
+			return 0;
+		}
+	}
+	if ( sprite ) {
+		if ( !PorterTextAddf( json, ", \"sprite\": %d", sprite ) ) {
+			return 0;
+		}
+	}
+	if ( lightBlend ) {
+		if ( !PorterTextAdd( json, ", \"lightBlend\": 1" ) ) {
 			return 0;
 		}
 	}
@@ -2559,11 +3051,7 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 						continue;
 					}
 					acc = accOf[s];
-					if ( slots[s].lmOff >= 0 ) {
-						if ( !PorterTextAddf( json, "%s{\"attributes\": {\"POSITION\": %d, \"NORMAL\": %d, \"TEXCOORD_0\": %d, \"TEXCOORD_1\": %d}, \"indices\": %d, \"material\": %d, \"extras\": {\"family\": ", primFirst ? "" : ", ", acc, acc + 1, acc + 2, acc + 3, acc + 4, matOf[s] ) ) {
-							goto fail;
-						}
-					} else if ( !PorterTextAddf( json, "%s{\"attributes\": {\"POSITION\": %d, \"NORMAL\": %d, \"TEXCOORD_0\": %d}, \"indices\": %d, \"material\": %d, \"extras\": {\"family\": ", primFirst ? "" : ", ", acc, acc + 1, acc + 2, acc + 3, matOf[s] ) ) {
+					if ( !PorterWriteAttributes( json, primFirst, acc, &slots[s], matOf[s] ) ) {
 						goto fail;
 					}
 					primFirst = 0;
@@ -2616,7 +3104,7 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 					goto fail;
 				}
 			}
-			if ( !PorterWriteMaterialTail( json, alpha, family, &slots[s].glow ) ) {
+			if ( !PorterWriteMaterialTail( json, alpha, family, &slots[s].glow, slots[s].sprite, slots[s].lightBlend ) ) {
 				goto fail;
 			}
 		}
@@ -2713,6 +3201,15 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 			}
 			view++;
 		}
+		if ( slots[s].sprite ) {
+			int ch;
+			for ( ch = 0; ch < 4; ch++ ) {
+				if ( !PorterTextAddf( json, ", {\"bufferView\": %d, \"componentType\": 5126, \"count\": %d, \"type\": \"VEC2\"}", view, slots[s].verts ) ) {
+					goto fail;
+				}
+				view++;
+			}
+		}
 		if ( !PorterTextAddf( json, ", {\"bufferView\": %d, \"componentType\": 5125, \"count\": %d, \"type\": \"SCALAR\"}", view, slots[s].idxCount ) ) {
 			goto fail;
 		}
@@ -2749,6 +3246,17 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 		if ( slots[s].lmOff >= 0 ) {
 			if ( !PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34962}", slots[s].lmOff, slots[s].verts * 8 ) ) {
 				goto fail;
+			}
+		}
+		if ( slots[s].sprite ) {
+			int ch;
+			if ( slots[s].spriteOff < 0 ) {
+				goto fail;
+			}
+			for ( ch = 0; ch < 4; ch++ ) {
+				if ( !PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34962}", slots[s].spriteOff + ch * slots[s].verts * 8, slots[s].verts * 8 ) ) {
+					goto fail;
+				}
 			}
 		}
 		if ( !PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34963}", slots[s].idxOff, slots[s].idxCount * 4 ) ) {

@@ -1367,19 +1367,30 @@ e_status CIN_RunCinematic (int handle)
 	}
 
 	thisTime = CL_ScaledMilliseconds();
-	if (cinTable[currentHandle].shader && (abs(thisTime - cinTable[currentHandle].lastTime))>100) {
+	/* A long hitch, such as the picture process starting, must not be
+	   decoded in one tick. That fast-forward submits the whole missed
+	   soundtrack at once and overflows the raw sample ring. */
+	if ( cinTable[currentHandle].lastTime > 0 && cinTable[currentHandle].numQuads >= 0
+		&& abs( thisTime - cinTable[currentHandle].lastTime ) > 200 ) {
+		cinTable[currentHandle].startTime += thisTime - cinTable[currentHandle].lastTime;
+	} else if (cinTable[currentHandle].shader && (abs(thisTime - cinTable[currentHandle].lastTime))>100) {
 		cinTable[currentHandle].startTime += thisTime - cinTable[currentHandle].lastTime;
 	}
 	cinTable[currentHandle].tfps = (((CL_ScaledMilliseconds() - cinTable[currentHandle].startTime)*3)/100);
 
 	start = cinTable[currentHandle].startTime;
-	while(  (cinTable[currentHandle].tfps != cinTable[currentHandle].numQuads)
-		&& (cinTable[currentHandle].status == FMV_PLAY) ) 
 	{
-		RoQInterrupt();
-		if (start != cinTable[currentHandle].startTime) {
-			cinTable[currentHandle].tfps = (((CL_ScaledMilliseconds() - cinTable[currentHandle].startTime)*3)/100);
-			start = cinTable[currentHandle].startTime;
+		int frames = 0;
+		while(  (cinTable[currentHandle].tfps != cinTable[currentHandle].numQuads)
+			&& (cinTable[currentHandle].status == FMV_PLAY)
+			&& frames < 8 )
+		{
+			RoQInterrupt();
+			frames++;
+			if (start != cinTable[currentHandle].startTime) {
+				cinTable[currentHandle].tfps = (((CL_ScaledMilliseconds() - cinTable[currentHandle].startTime)*3)/100);
+				start = cinTable[currentHandle].startTime;
+			}
 		}
 	}
 

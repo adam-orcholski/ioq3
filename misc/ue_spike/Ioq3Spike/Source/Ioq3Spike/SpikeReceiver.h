@@ -13,6 +13,7 @@ class ULevelStreamingDynamic;
 class UMaterialInterface;
 class UNiagaraComponent;
 class UNiagaraSystem;
+class UDecalComponent;
 class UProceduralMeshComponent;
 
 /**
@@ -154,6 +155,7 @@ private:
 	{
 		UProceduralMeshComponent* Mesh = nullptr;
 		UNiagaraComponent* Niagara = nullptr;
+		UDecalComponent* Decal = nullptr;
 		bool bOn = false;
 	};
 
@@ -173,6 +175,7 @@ private:
 	void ApplyFx();
 	UMaterialInterface* AddMaterialFor(int32 Handle);
 	UMaterialInterface* FxMaterialFor(int32 Handle, bool bBlend);
+	UMaterialInterface* MarkMaterialFor(int32 Handle, bool bEnergy);
 	void ShowPorterMap(const FString& BspName);
 	void UpdatePorterLevel();
 	void RevealPorter();
@@ -226,6 +229,7 @@ private:
 	TArray<TObjectPtr<UMaterialInterface>> AddByImage;
 	TArray<TObjectPtr<UMaterialInterface>> FxAddByImage;
 	TArray<TObjectPtr<UMaterialInterface>> FxBlendByImage;
+	TArray<TObjectPtr<UMaterialInterface>> MarkByImage;
 
 	UPROPERTY()
 	TArray<TObjectPtr<UPointLightComponent>> LightPool;

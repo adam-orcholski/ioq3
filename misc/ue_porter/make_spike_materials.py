@@ -195,7 +195,7 @@ def make_q3_lightmap():
     emit = expr(mat, unreal.MaterialExpressionMultiply, -220, 40)
     link(tint, "", emit, "A")
     link(scale, "", emit, "B")
-    plug(emit, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    plug(dbuffer_tint(mat, emit, 40, 40), "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     plug(albedo, "", unreal.MaterialProperty.MP_BASE_COLOR)
     plug(const1(mat, 1.0, -220, 240), "", unreal.MaterialProperty.MP_ROUGHNESS)
     plug(const1(mat, 0.0, -220, 320), "", unreal.MaterialProperty.MP_SPECULAR)
@@ -330,7 +330,7 @@ def make_q3_glow():
     emit = expr(mat, unreal.MaterialExpressionAdd, 400, 200)
     link(lit, "", emit, "A")
     link(pulse, "", emit, "B")
-    plug(emit, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    plug(dbuffer_tint(mat, emit, 620, 200), "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     plug(albedo, "", unreal.MaterialProperty.MP_BASE_COLOR)
     plug(const1(mat, 1.0, 400, 400), "", unreal.MaterialProperty.MP_ROUGHNESS)
     plug(const1(mat, 0.0, 400, 480), "", unreal.MaterialProperty.MP_SPECULAR)
@@ -504,6 +504,33 @@ def make_lava():
     link(normal, "", wave, "Normal")
     plug(wave, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
     finish(mat)
+
+
+def dbuffer_tint(mat, lit, x, y):
+    # DBufferA stores premultiplied color, and alpha is one minus coverage.
+    # An empty buffer is (0, 0, 0, 1), so lit * a + rgb leaves the wall alone.
+    # A bullet decal darkens the emissive the same way it darkens base color.
+    buf = expr(mat, unreal.MaterialExpressionDBufferTexture, x, y)
+    buf.set_editor_property("d_buffer_texture_id", unreal.DBufferTextureId.DBT_A)
+    rgb = expr(mat, unreal.MaterialExpressionComponentMask, x + 220, y - 40)
+    rgb.set_editor_property("r", True)
+    rgb.set_editor_property("g", True)
+    rgb.set_editor_property("b", True)
+    rgb.set_editor_property("a", False)
+    link(buf, "", rgb, "Input")
+    cover = expr(mat, unreal.MaterialExpressionComponentMask, x + 220, y + 80)
+    cover.set_editor_property("r", False)
+    cover.set_editor_property("g", False)
+    cover.set_editor_property("b", False)
+    cover.set_editor_property("a", True)
+    link(buf, "", cover, "Input")
+    kept = expr(mat, unreal.MaterialExpressionMultiply, x + 440, y)
+    link(lit, "", kept, "A")
+    link(cover, "", kept, "B")
+    out = expr(mat, unreal.MaterialExpressionAdd, x + 640, y)
+    link(kept, "", out, "A")
+    link(rgb, "", out, "B")
+    return out
 
 
 def scalar_param(mat, name, value, x, y):
@@ -686,7 +713,7 @@ def make_fire_sheet(fire_tex):
     emit = expr(mat, unreal.MaterialExpressionMultiply, 780, 80)
     link(tinted, "", emit, "A")
     link(light_scale, "", emit, "B")
-    plug(emit, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    plug(dbuffer_tint(mat, emit, 980, 80), "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     finish(mat)
 
 
@@ -841,15 +868,372 @@ def make_conduit(tex2, tex3):
     finish(mat)
 
 
+def const3(mat, r, g, b, x, y):
+    node = expr(mat, unreal.MaterialExpressionConstant3Vector, x, y)
+    node.set_editor_property("constant", unreal.LinearColor(r, g, b, 1.0))
+    return node
+
+
+def append3(mat, xnode, ynode, znode, x, y):
+    xy = expr(mat, unreal.MaterialExpressionAppendVector, x, y)
+    link(xnode, "", xy, "A")
+    link(ynode, "", xy, "B")
+    xyz = expr(mat, unreal.MaterialExpressionAppendVector, x + 180, y)
+    link(xy, "", xyz, "A")
+    link(znode, "", xyz, "B")
+    return xyz
+
+
+def transform_vector(mat, src, source, dest, x, y):
+    node = expr(mat, unreal.MaterialExpressionTransform, x, y)
+    node.set_editor_property("transform_source_type", source)
+    node.set_editor_property("transform_type", dest)
+    link(src, "", node, "Input")
+    return node
+
+
+def make_q3_sprite():
+    # autoSprite faces the camera around the quad center stored in UV2/UV3.
+    # autoSprite2 pivots on the long axis in UV4/UV5. Radius 0 leaves the
+    # baked corner. SpriteMode 1 is the camera quad, 2 is the axis pivot.
+    mat = new_material("M_Q3Sprite")
+    set_surface(mat, unreal.BlendMode.BLEND_ADDITIVE, unreal.MaterialShadingModel.MSM_UNLIT, False)
+    # The blend mesh is static. UE skips its world-position offset unless the
+    # material demands it, and a skipped offset leaves the baked quad edge-on.
+    mat.set_editor_property("always_evaluate_world_position_offset", True)
+    albedo = expr(mat, unreal.MaterialExpressionTextureSampleParameter2D, -400, -200)
+    albedo.set_editor_property("parameter_name", "Albedo")
+    albedo.set_editor_property("texture", white_texture())
+    plug(albedo, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    uv0 = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1600, 200)
+    uv2 = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1600, 360)
+    uv2.set_editor_property("coordinate_index", 2)
+    uv3 = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1600, 520)
+    uv3.set_editor_property("coordinate_index", 3)
+    uv4 = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1600, 680)
+    uv4.set_editor_property("coordinate_index", 4)
+    uv5 = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1600, 840)
+    uv5.set_editor_property("coordinate_index", 5)
+    cx = channel(mat, uv2, "R", -1360, 280)
+    cy = channel(mat, uv2, "G", -1360, 400)
+    cz = channel(mat, uv3, "R", -1360, 520)
+    radius = channel(mat, uv3, "G", -1360, 640)
+    mx = channel(mat, uv4, "R", -1360, 760)
+    my = channel(mat, uv4, "G", -1360, 880)
+    mz = channel(mat, uv5, "R", -1360, 1000)
+    hundred = const1(mat, 100.0, -1360, 1120)
+    center_m = append3(mat, cx, cz, cy, -1100, 360)
+    major_m = append3(mat, mx, mz, my, -1100, 760)
+    center_local = expr(mat, unreal.MaterialExpressionMultiply, -820, 360)
+    link(center_m, "", center_local, "A")
+    link(hundred, "", center_local, "B")
+    major_local = expr(mat, unreal.MaterialExpressionMultiply, -820, 760)
+    link(major_m, "", major_local, "A")
+    link(hundred, "", major_local, "B")
+    center_world = expr(mat, unreal.MaterialExpressionTransformPosition, -560, 280)
+    center_world.set_editor_property("transform_source_type", unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_LOCAL)
+    center_world.set_editor_property("transform_type", unreal.MaterialPositionTransformSource.TRANSFORMPOSSOURCE_WORLD)
+    link(center_local, "", center_world, "Input")
+    major_world = transform_vector(
+        mat,
+        major_local,
+        unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_LOCAL,
+        unreal.MaterialVectorCoordTransform.TRANSFORM_WORLD,
+        -560,
+        680,
+    )
+    absolute = expr(mat, unreal.MaterialExpressionWorldPosition, -560, 80)
+    absolute.set_editor_property("world_position_shader_offset", unreal.WorldPositionIncludedOffsets.WPT_EXCLUDE_ALL_SHADER_OFFSETS)
+    delta = expr(mat, unreal.MaterialExpressionSubtract, -280, 200)
+    link(center_world, "", delta, "A")
+    link(absolute, "", delta, "B")
+    # Camera space here is the view matrix after UE's axis swap: X right,
+    # Y up, Z forward. (1, 0, 0) is view-right, so using it as forward
+    # slides the quad along the wall and leaves it edge-on.
+    view_forward = transform_vector(
+        mat,
+        const3(mat, 0.0, 0.0, 1.0, -820, 1100),
+        unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_CAMERA,
+        unreal.MaterialVectorCoordTransform.TRANSFORM_WORLD,
+        -560,
+        1040,
+    )
+    view_right = transform_vector(
+        mat,
+        const3(mat, 1.0, 0.0, 0.0, -820, 1240),
+        unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_CAMERA,
+        unreal.MaterialVectorCoordTransform.TRANSFORM_WORLD,
+        -560,
+        1200,
+    )
+    view_up = transform_vector(
+        mat,
+        const3(mat, 0.0, 1.0, 0.0, -820, 1380),
+        unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_CAMERA,
+        unreal.MaterialVectorCoordTransform.TRANSFORM_WORLD,
+        -560,
+        1360,
+    )
+    mode = scalar_param(mat, "SpriteMode", 1.0, -280, 400)
+    offset = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+        "float3 offset = float3(0.0, 0.0, 0.0);\n"
+        "if (abs(Radius) > 1e-6) {\n"
+        "    float cm = abs(Radius) * 100.0;\n"
+        "    float signRight = UV.x < 0.5 ? -1.0 : 1.0;\n"
+        "    float signUp = UV.y < 0.5 ? 1.0 : -1.0;\n"
+        "    if (SpriteMode < 1.5) {\n"
+        "        offset = ViewRight * (signRight * cm) + ViewUp * (signUp * cm);\n"
+        "    } else {\n"
+        "        float3 minor = cross(MajorWorld, ViewForward);\n"
+        "        float len = length(minor);\n"
+        "        if (len > 1e-6) offset = (minor / len) * (Radius * 100.0);\n"
+        "        else offset = ViewRight * (signRight * cm) + ViewUp * (signUp * cm);\n"
+        "    }\n"
+        "}\n"
+        "return offset;\n",
+        ("SpriteMode", "Radius", "UV", "ViewRight", "ViewUp", "ViewForward", "MajorWorld"),
+        -40,
+        520,
+    )
+    link(mode, "", offset, "SpriteMode")
+    link(radius, "", offset, "Radius")
+    link(uv0, "", offset, "UV")
+    link(view_right, "", offset, "ViewRight")
+    link(view_up, "", offset, "ViewUp")
+    link(view_forward, "", offset, "ViewForward")
+    link(major_world, "", offset, "MajorWorld")
+    wpo = expr(mat, unreal.MaterialExpressionAdd, 220, 360)
+    link(delta, "", wpo, "A")
+    link(offset, "", wpo, "B")
+    plug(wpo, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    finish(mat)
+
+
+def make_q3_blend_lit():
+    # A see-through surface that still had a lightmap stage. Opacity is the
+    # albedo alpha. The importer overrides the blend mode to the family.
+    mat = new_material("M_Q3BlendLit")
+    set_surface(mat, unreal.BlendMode.BLEND_TRANSLUCENT, unreal.MaterialShadingModel.MSM_UNLIT, False)
+    albedo_tex = expr(mat, unreal.MaterialExpressionTextureSampleParameter2D, -900, -80)
+    albedo_tex.set_editor_property("parameter_name", "Albedo")
+    albedo_tex.set_editor_property("texture", white_texture())
+    light = expr(mat, unreal.MaterialExpressionTextureSampleParameter2D, -900, 200)
+    light.set_editor_property("parameter_name", "Lightmap")
+    light.set_editor_property("texture", linear_white())
+    light.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    light_uv = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1120, 400)
+    light_uv.set_editor_property("coordinate_index", 1)
+    link(light_uv, "", light, "Coordinates")
+    scale = scalar_param(mat, "LightScale", 4.0, -900, 520)
+    tint = expr(mat, unreal.MaterialExpressionMultiply, -520, 40)
+    link(albedo_tex, "", tint, "A")
+    link(light, "", tint, "B")
+    emit = expr(mat, unreal.MaterialExpressionMultiply, -280, 40)
+    link(tint, "", emit, "A")
+    link(scale, "", emit, "B")
+    # DBuffer is limited to opaque and masked materials. A grate stays
+    # translucent, so a wall mark does not tint it.
+    plug(emit, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    plug(albedo_tex, "A", unreal.MaterialProperty.MP_OPACITY)
+    finish(mat)
+
+
+def make_mark():
+    # bullet_mrk.jpg is white on black and blends GL_ZERO, GL_ONE_MINUS_SRC_COLOR.
+    # White must darken the wall. Black must leave it. The jpeg has no alpha,
+    # so coverage is the texture color and the decal base color stays black.
+    # UE 5.9 dropped DecalBlendMode. Base color plus opacity still lands in the DBuffer.
+    mat = new_material("M_MarkDecal")
+    mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_DEFERRED_DECAL)
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    tex = albedo(mat, False, -700, 0)
+    tint = expr(mat, unreal.MaterialExpressionDecalColor, -700, 220)
+    tex_r = channel(mat, tex, "R", -460, 0)
+    tint_r = channel(mat, tint, "R", -460, 180)
+    cover = expr(mat, unreal.MaterialExpressionMultiply, -220, 80)
+    link(tex_r, "", cover, "A")
+    link(tint_r, "", cover, "B")
+    black = const3(mat, 0.0, 0.0, 0.0, -220, 260)
+    plug(black, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    plug(cover, "", unreal.MaterialProperty.MP_OPACITY)
+    finish(mat)
+
+
+def make_mark_energy():
+    # plasma_mrk is GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA with vertex color.
+    # The railgun multiplies by the player color. A darken decal turns that
+    # into a black hole, and a blue color has no red so the hole vanishes.
+    mat = new_material("M_MarkEnergy")
+    mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_DEFERRED_DECAL)
+    mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    tex = albedo(mat, False, -700, 0)
+    tint = expr(mat, unreal.MaterialExpressionDecalColor, -700, 240)
+    rgb = expr(mat, unreal.MaterialExpressionMultiply, -360, 20)
+    link(tex, "", rgb, "A")
+    link(tint, "", rgb, "B")
+    cover = expr(mat, unreal.MaterialExpressionMultiply, -360, 220)
+    link(tex, "A", cover, "A")
+    link(tint, "A", cover, "B")
+    base = expr(mat, unreal.MaterialExpressionComponentMask, -140, 20)
+    base.set_editor_property("r", True)
+    base.set_editor_property("g", True)
+    base.set_editor_property("b", True)
+    base.set_editor_property("a", False)
+    link(rgb, "", base, "Input")
+    plug(base, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    plug(cover, "", unreal.MaterialProperty.MP_OPACITY)
+    finish(mat)
+
+
+def make_kill_door(ring_tex):
+    # killblockgeomtrn is the q3dm1 gate. Fire fills the surface, two copies of
+    # blocks18cgeomtrn2 spin and stretch over it, then the stone frame blends
+    # on top. The lightmap uses dest alpha so a hole stays brighter than the stone.
+    mat = new_material("M_KillDoor")
+    set_surface(mat, unreal.BlendMode.BLEND_OPAQUE, unreal.MaterialShadingModel.MSM_UNLIT, False)
+    stone = albedo(mat, False, -200, -200)
+    fire = albedo(mat, False, -200, 40)
+    fire.set_editor_property("parameter_name", "Fire")
+    fire_tex = import_firegorre()
+    if fire_tex is not None:
+        fire.set_editor_property("texture", fire_tex)
+    uv = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1400, 0)
+    pos = expr(mat, unreal.MaterialExpressionWorldPosition, -1400, 160)
+    time = expr(mat, unreal.MaterialExpressionTime, -1400, 320)
+    fire_uv = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+        "float3 q = float3(WorldPos.x, -WorldPos.y, WorldPos.z) / 2.54;\n"
+        "float2 st = UV;\n"
+        "st.y += Time;\n"
+        "float now = Time * 1.6;\n"
+        "float2 off = float2(q.x + q.z, q.y);\n"
+        "const float turn = 6.28318530718;\n"
+        "st += 0.25 * sin(off * (turn / 1024.0) + now * turn);\n"
+        "st *= 2.0;\n"
+        "return st;\n",
+        ("UV", "WorldPos", "Time"),
+        -980,
+        -40,
+    )
+    link(uv, "", fire_uv, "UV")
+    link(pos, "", fire_uv, "WorldPos")
+    link(time, "", fire_uv, "Time")
+    link(fire_uv, "", fire, "Coordinates")
+    ring_code = (
+        "float degs = -{0} * Time;\n"
+        "float rad = degs * 0.01745329252;\n"
+        "float c = cos(rad);\n"
+        "float s = sin(rad);\n"
+        "float2 r;\n"
+        "r.x = c * UV.x - s * UV.y + (0.5 - 0.5 * c + 0.5 * s);\n"
+        "r.y = s * UV.x + c * UV.y + (0.5 - 0.5 * s - 0.5 * c);\n"
+        "float wave = 0.8 + 0.2 * sin(6.28318530718 * Time * {1});\n"
+        "float p = 1.0 / max(wave, 0.05);\n"
+        "float2 st;\n"
+        "st.x = p * r.x + (0.5 - 0.5 * p);\n"
+        "st.y = p * r.y + (0.5 - 0.5 * p);\n"
+        "return st;\n"
+    )
+    ring1_uv = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+        ring_code.format("30.0", "0.2"),
+        ("UV", "Time"),
+        -980,
+        200,
+    )
+    link(uv, "", ring1_uv, "UV")
+    link(time, "", ring1_uv, "Time")
+    ring2_uv = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+        ring_code.format("20.0", "0.1"),
+        ("UV", "Time"),
+        -980,
+        420,
+    )
+    link(uv, "", ring2_uv, "UV")
+    link(time, "", ring2_uv, "Time")
+    ring1 = albedo(mat, False, -520, 200)
+    ring1.set_editor_property("parameter_name", "Ring")
+    if ring_tex is not None:
+        ring1.set_editor_property("texture", ring_tex)
+    link(ring1_uv, "", ring1, "Coordinates")
+    ring2 = albedo(mat, False, -520, 420)
+    ring2.set_editor_property("parameter_name", "RingB")
+    if ring_tex is not None:
+        ring2.set_editor_property("texture", ring_tex)
+    link(ring2_uv, "", ring2, "Coordinates")
+    light = expr(mat, unreal.MaterialExpressionTextureSampleParameter2D, -520, 640)
+    light.set_editor_property("parameter_name", "Lightmap")
+    light.set_editor_property("texture", linear_white())
+    light.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    light_uv = expr(mat, unreal.MaterialExpressionTextureCoordinate, -760, 800)
+    light_uv.set_editor_property("coordinate_index", 1)
+    link(light_uv, "", light, "Coordinates")
+    scale = scalar_param(mat, "LightScale", 4.0, -520, 860)
+    mixed = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+        "float3 color = Fire;\n"
+        "float a = FireA;\n"
+        "color = Ring1 * Ring1A + color * (1.0 - Ring1A);\n"
+        "a = Ring1A * Ring1A + a * (1.0 - Ring1A);\n"
+        "color = Ring2 * Ring2A + color * (1.0 - Ring2A);\n"
+        "a = Ring2A * Ring2A + a * (1.0 - Ring2A);\n"
+        "color = Stone * StoneA + color * (1.0 - StoneA);\n"
+        "a = StoneA * StoneA + a * (1.0 - StoneA);\n"
+        "float3 lit = Light * LightScale + (1.0 - a);\n"
+        "return color * lit;\n",
+        ("Fire", "FireA", "Ring1", "Ring1A", "Ring2", "Ring2A", "Stone", "StoneA", "Light", "LightScale"),
+        -80,
+        200,
+    )
+    link(fire, "", mixed, "Fire")
+    link(fire, "A", mixed, "FireA")
+    link(ring1, "", mixed, "Ring1")
+    link(ring1, "A", mixed, "Ring1A")
+    link(ring2, "", mixed, "Ring2")
+    link(ring2, "A", mixed, "Ring2A")
+    link(stone, "", mixed, "Stone")
+    link(stone, "A", mixed, "StoneA")
+    link(light, "", mixed, "Light")
+    link(scale, "", mixed, "LightScale")
+    plug(dbuffer_tint(mat, mixed, 280, 200), "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat)
+
+
 def make_scroll(name, blend, speed_x, speed_y, disable_depth):
     mat = new_material(name)
     set_surface(mat, blend, unreal.MaterialShadingModel.MSM_UNLIT, disable_depth)
-    tex = albedo(mat, False, -600, 0)
-    pan = expr(mat, unreal.MaterialExpressionPanner, -900, 160)
+    tex = albedo(mat, False, -700, 0)
+    pan = expr(mat, unreal.MaterialExpressionPanner, -980, 160)
     pan.set_editor_property("speed_x", speed_x)
     pan.set_editor_property("speed_y", speed_y)
     link(pan, "", tex, "Coordinates")
-    plug(tex, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    light = expr(mat, unreal.MaterialExpressionTextureSampleParameter2D, -700, 280)
+    light.set_editor_property("parameter_name", "Lightmap")
+    light.set_editor_property("texture", linear_white())
+    light.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    light_uv = expr(mat, unreal.MaterialExpressionTextureCoordinate, -980, 420)
+    light_uv.set_editor_property("coordinate_index", 1)
+    link(light_uv, "", light, "Coordinates")
+    # Scale 1 and a white atlas keep a liquid that was not copied unchanged.
+    scale = scalar_param(mat, "LightScale", 1.0, -700, 560)
+    tint = expr(mat, unreal.MaterialExpressionMultiply, -360, 40)
+    link(tex, "", tint, "A")
+    link(light, "", tint, "B")
+    emit = expr(mat, unreal.MaterialExpressionMultiply, -140, 40)
+    link(tint, "", emit, "A")
+    link(scale, "", emit, "B")
+    # DBuffer is limited to opaque and masked materials.
+    visible = dbuffer_tint(mat, emit, 120, 40) if blend == unreal.BlendMode.BLEND_OPAQUE else emit
+    plug(visible, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    if blend == unreal.BlendMode.BLEND_TRANSLUCENT:
+        plug(tex, "A", unreal.MaterialProperty.MP_OPACITY)
     finish(mat)
 
 
@@ -943,6 +1327,20 @@ def glow_only():
     make_q3_glow()
 
 
+def mark_only():
+    make_mark()
+    make_mark_energy()
+
+
+def door_only():
+    ring = import_pak_image("textures/gothic_block/blocks18cgeomtrn2.tga", "T_DoorRing")
+    if ring is not None:
+        ring.set_editor_property("srgb", True)
+        if not unreal.EditorAssetLibrary.save_loaded_asset(ring):
+            fail("could not save T_DoorRing")
+    make_kill_door(ring)
+
+
 if __name__ == "__main__":
     import os
     only = os.environ.get("IOQ3_SPIKE_ONLY")
@@ -952,5 +1350,12 @@ if __name__ == "__main__":
         fire_only()
     elif only == "glow":
         glow_only()
+    elif only == "mark":
+        mark_only()
+    elif only == "door":
+        door_only()
+    elif only == "fix":
+        mark_only()
+        door_only()
     else:
         main()

@@ -1017,6 +1017,38 @@ void S_Base_RawSamples( int stream, int samples, int rate, int width, int numCha
 
 	scale = (float)rate / dma.speed;
 
+	/* The ring is MAX_RAW_SAMPLES long. A block that does not fit must
+	   not wrap over unplayed audio. Equality is a full ring: the music
+	   filler asks for exactly the free space and loops until rawend
+	   reaches this cap, so rejecting that write spins forever. */
+	{
+		int incoming = samples;
+		int queued = s_rawend[stream] - s_soundtime;
+		int room;
+
+		if ( scale > 0.0f && scale != 1.0f ) {
+			incoming = (int)( (float)samples / scale ) + 1;
+		}
+		if ( incoming < 1 ) {
+			incoming = 1;
+		}
+		room = MAX_RAW_SAMPLES - queued;
+		if ( incoming > room ) {
+			int fill = s_rawend[stream];
+			int end = s_soundtime + MAX_RAW_SAMPLES;
+
+			while ( fill < end ) {
+				dst = fill & (MAX_RAW_SAMPLES - 1);
+				rawsamples[dst].left = 0;
+				rawsamples[dst].right = 0;
+				fill++;
+			}
+			s_rawend[stream] = end;
+			Com_DPrintf( "S_Base_RawSamples: dropped %i, queued %i\n", incoming, queued );
+			return;
+		}
+	}
+
 //Com_Printf ("%i < %i < %i\n", s_soundtime, s_paintedtime, s_rawend[stream]);
 	if (numChannels == 2 && width == 2)
 	{

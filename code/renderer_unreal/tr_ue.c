@@ -102,6 +102,17 @@ static ueShader_t ue_shaders[UE_MAX_SHADERS];
 static int ue_numShaders;
 static ueQuad_t ue_quads[UE_MAX_QUADS];
 static int ue_numQuads;
+
+typedef struct ueMark_s {
+	int		shader;
+	float		origin[3];
+	float		end[3];
+	float		radius;
+	byte		rgba[4];
+} ueMark_t;
+
+static ueMark_t ue_marks[UE_SPIKE_MAX_FX];
+static int ue_numMarks;
 static float ue_rgba[4] = { 1, 1, 1, 1 };
 static char *ue_shaderText;
 static int ue_shaderTextLen;
@@ -680,9 +691,11 @@ static void UE_NoEndRegistration( void ) {}
 static void UE_ClearScene( void ) {
 	ue_numScene = 0;
 	ue_numLights = 0;
+	ue_numMarks = 0;
 }
+static void UE_CaptureMark( qhandle_t hShader, int numVerts, const polyVert_t *verts, int num );
 static void UE_NoPoly( qhandle_t hShader, int numVerts, const polyVert_t *verts, int num ) {
-	(void)hShader; (void)numVerts; (void)verts; (void)num;
+	UE_CaptureMark( hShader, numVerts, verts, num );
 }
 static void UE_PutU16( unsigned char *p, unsigned v ) {
 	p[0] = (unsigned char)( v & 255 );
@@ -1254,11 +1267,233 @@ static qboolean UE_InPVS( const vec3_t p1, const vec3_t p2 ) {
 static void UE_NoVideo( int h, int w, byte *captureBuffer, byte *encodeBuffer, qboolean motionJpeg ) {
 	(void)h; (void)w; (void)captureBuffer; (void)encodeBuffer; (void)motionJpeg;
 }
-static int UE_NoMarks( int numPoints, const vec3_t *points, const vec3_t projection,
-	int maxPoints, vec3_t pointBuffer, int maxFragments, markFragment_t *fragmentBuffer ) {
-	(void)numPoints; (void)points; (void)projection; (void)maxPoints;
-	(void)pointBuffer; (void)maxFragments; (void)fragmentBuffer;
+/* cgame clips a bullet hole through the renderer, not the clip map.
+   The old stub returned no fragments, so the wall never received a poly. */
+#define UE_MARK_VERTS 64
+#define UE_MARK_FRONT 0
+#define UE_MARK_BACK 1
+#define UE_MARK_ON 2
+
+static void UE_ChopPolyBehindPlane( int numInPoints, vec3_t inPoints[UE_MARK_VERTS],
+	int *numOutPoints, vec3_t outPoints[UE_MARK_VERTS],
+	const vec3_t normal, float dist, float epsilon ) {
+	float dists[UE_MARK_VERTS + 4];
+	int sides[UE_MARK_VERTS + 4];
+	int counts[3];
+	int i, j;
+	float *p1, *p2, *clip;
+	float dot, d;
+
+	if ( numInPoints >= UE_MARK_VERTS - 2 ) {
+		*numOutPoints = 0;
+		return;
+	}
+	counts[0] = counts[1] = counts[2] = 0;
+	for ( i = 0; i < numInPoints; i++ ) {
+		dot = DotProduct( inPoints[i], normal ) - dist;
+		dists[i] = dot;
+		if ( dot > epsilon ) {
+			sides[i] = UE_MARK_FRONT;
+		} else if ( dot < -epsilon ) {
+			sides[i] = UE_MARK_BACK;
+		} else {
+			sides[i] = UE_MARK_ON;
+		}
+		counts[sides[i]]++;
+	}
+	sides[i] = sides[0];
+	dists[i] = dists[0];
+	*numOutPoints = 0;
+	if ( !counts[UE_MARK_FRONT] ) {
+		return;
+	}
+	if ( !counts[UE_MARK_BACK] ) {
+		*numOutPoints = numInPoints;
+		Com_Memcpy( outPoints, inPoints, (size_t)numInPoints * sizeof( vec3_t ) );
+		return;
+	}
+	for ( i = 0; i < numInPoints; i++ ) {
+		p1 = inPoints[i];
+		clip = outPoints[*numOutPoints];
+		if ( sides[i] == UE_MARK_ON ) {
+			VectorCopy( p1, clip );
+			(*numOutPoints)++;
+			continue;
+		}
+		if ( sides[i] == UE_MARK_FRONT ) {
+			VectorCopy( p1, clip );
+			(*numOutPoints)++;
+			clip = outPoints[*numOutPoints];
+		}
+		if ( sides[i + 1] == UE_MARK_ON || sides[i + 1] == sides[i] ) {
+			continue;
+		}
+		p2 = inPoints[( i + 1 ) % numInPoints];
+		d = dists[i] - dists[i + 1];
+		dot = ( d == 0.0f ) ? 0.0f : dists[i] / d;
+		for ( j = 0; j < 3; j++ ) {
+			clip[j] = p1[j] + dot * ( p2[j] - p1[j] );
+		}
+		(*numOutPoints)++;
+	}
+}
+
+static void UE_AddMarkFragment( int numClipPoints, vec3_t clipPoints[2][UE_MARK_VERTS],
+	int numPlanes, vec3_t *normals, const float *dists,
+	int maxPoints, float *pointBuffer, int maxFragments, markFragment_t *fragmentBuffer,
+	int *returnedPoints, int *returnedFragments ) {
+	int pingPong = 0;
+	int i;
+	markFragment_t *mf;
+
+	for ( i = 0; i < numPlanes; i++ ) {
+		UE_ChopPolyBehindPlane( numClipPoints, clipPoints[pingPong],
+			&numClipPoints, clipPoints[!pingPong], normals[i], dists[i], 0.5f );
+		pingPong ^= 1;
+		if ( numClipPoints == 0 ) {
+			return;
+		}
+	}
+	if ( numClipPoints + *returnedPoints > maxPoints ) {
+		return;
+	}
+	if ( *returnedFragments >= maxFragments ) {
+		return;
+	}
+	mf = fragmentBuffer + *returnedFragments;
+	mf->firstPoint = *returnedPoints;
+	mf->numPoints = numClipPoints;
+	Com_Memcpy( pointBuffer + ( *returnedPoints ) * 3, clipPoints[pingPong],
+		(size_t)numClipPoints * sizeof( vec3_t ) );
+	*returnedPoints += numClipPoints;
+	(*returnedFragments)++;
+}
+
+static int UE_TriOutside( const float *a, const float *b, const float *c,
+	const vec3_t mins, const vec3_t maxs ) {
+	int axis;
+	for ( axis = 0; axis < 3; axis++ ) {
+		float lo = a[axis];
+		float hi = a[axis];
+		if ( b[axis] < lo ) {
+			lo = b[axis];
+		}
+		if ( c[axis] < lo ) {
+			lo = c[axis];
+		}
+		if ( b[axis] > hi ) {
+			hi = b[axis];
+		}
+		if ( c[axis] > hi ) {
+			hi = c[axis];
+		}
+		if ( hi < mins[axis] || lo > maxs[axis] ) {
+			return 1;
+		}
+	}
 	return 0;
+}
+
+static int UE_MarkFragments( int numPoints, const vec3_t *points, const vec3_t projection,
+	int maxPoints, vec3_t pointBuffer, int maxFragments, markFragment_t *fragmentBuffer ) {
+	ueStoredModel_t *world;
+	const ueMesh_t *mesh;
+	vec3_t mins, maxs, projectionDir, v1, v2, temp;
+	vec3_t normals[UE_MARK_VERTS + 2];
+	float dists[UE_MARK_VERTS + 2];
+	vec3_t clipPoints[2][UE_MARK_VERTS];
+	int numPlanes;
+	int returnedPoints = 0;
+	int returnedFragments = 0;
+	int i;
+	float *out;
+	static int logged;
+	static int loggedHit;
+
+	if ( numPoints <= 0 || !points || !projection || maxPoints <= 0 || maxFragments <= 0 || !pointBuffer || !fragmentBuffer ) {
+		return 0;
+	}
+	world = UE_Find( "*0" );
+	if ( !world || !world->hasMesh || !world->mesh.verts || !world->mesh.indices ) {
+		return 0;
+	}
+	mesh = &world->mesh;
+	VectorNormalize2( projection, projectionDir );
+	ClearBounds( mins, maxs );
+	if ( numPoints > UE_MARK_VERTS ) {
+		numPoints = UE_MARK_VERTS;
+	}
+	for ( i = 0; i < numPoints; i++ ) {
+		AddPointToBounds( points[i], mins, maxs );
+		VectorAdd( points[i], projection, temp );
+		AddPointToBounds( temp, mins, maxs );
+		VectorMA( points[i], -20.0f, projectionDir, temp );
+		AddPointToBounds( temp, mins, maxs );
+	}
+	for ( i = 0; i < 3; i++ ) {
+		mins[i] -= 2.0f;
+		maxs[i] += 2.0f;
+	}
+	for ( i = 0; i < numPoints; i++ ) {
+		VectorSubtract( points[( i + 1 ) % numPoints], points[i], v1 );
+		VectorScale( projection, -1.0f, v2 );
+		CrossProduct( v1, v2, normals[i] );
+		VectorNormalizeFast( normals[i] );
+		dists[i] = DotProduct( normals[i], points[i] );
+	}
+	VectorCopy( projectionDir, normals[numPoints] );
+	dists[numPoints] = DotProduct( normals[numPoints], points[0] ) - 32.0f;
+	VectorCopy( projectionDir, normals[numPoints + 1] );
+	VectorInverse( normals[numPoints + 1] );
+	dists[numPoints + 1] = DotProduct( normals[numPoints + 1], points[0] ) - 20.0f;
+	numPlanes = numPoints + 2;
+	out = (float *)pointBuffer;
+	for ( i = 0; i + 2 < mesh->numIndices && returnedFragments < maxFragments; i += 3 ) {
+		unsigned ia = mesh->indices[i];
+		unsigned ib = mesh->indices[i + 1];
+		unsigned ic = mesh->indices[i + 2];
+		const ueVertex_t *va;
+		const ueVertex_t *vb;
+		const ueVertex_t *vc;
+		vec3_t geo, nsum, e1, e2;
+		int numClip = 3;
+		if ( ia >= (unsigned)mesh->numVerts || ib >= (unsigned)mesh->numVerts || ic >= (unsigned)mesh->numVerts ) {
+			continue;
+		}
+		va = &mesh->verts[ia];
+		vb = &mesh->verts[ib];
+		vc = &mesh->verts[ic];
+		if ( UE_TriOutside( va->xyz, vb->xyz, vc->xyz, mins, maxs ) ) {
+			continue;
+		}
+		VectorSubtract( vb->xyz, va->xyz, e1 );
+		VectorSubtract( vc->xyz, va->xyz, e2 );
+		CrossProduct( e1, e2, geo );
+		if ( VectorNormalize( geo ) < 0.001f ) {
+			continue;
+		}
+		VectorAdd( va->normal, vb->normal, nsum );
+		VectorAdd( nsum, vc->normal, nsum );
+		if ( DotProduct( geo, nsum ) < 0.0f ) {
+			VectorInverse( geo );
+		}
+		if ( DotProduct( geo, projectionDir ) > -0.5f ) {
+			continue;
+		}
+		VectorCopy( va->xyz, clipPoints[0][0] );
+		VectorCopy( vb->xyz, clipPoints[0][1] );
+		VectorCopy( vc->xyz, clipPoints[0][2] );
+		UE_AddMarkFragment( numClip, clipPoints, numPlanes, normals, dists,
+			maxPoints, out, maxFragments, fragmentBuffer, &returnedPoints, &returnedFragments );
+	}
+	if ( !logged || ( !loggedHit && returnedFragments > 0 ) ) {
+		if ( returnedFragments > 0 ) {
+			loggedHit = 1;
+		}
+		logged = 1;
+		ri.Printf( PRINT_ALL, "unreal spike: mark fragments %d\n", returnedFragments );
+	}
+	return returnedFragments;
 }
 
 static void UE_TakeAlbedo( ueMesh_t *mesh, byte *pic, int w, int h ) {
@@ -1724,6 +1959,92 @@ static int UE_Has( const char *s, const char *part ) {
 	return s && part && Q_stristr( s, part ) != NULL;
 }
 
+static int UE_IsMarkShader( const char *name ) {
+	const char *base;
+	if ( !name || !name[0] ) {
+		return 0;
+	}
+	if ( Q_stristr( name, "_mrk" ) ) {
+		return 1;
+	}
+	base = strrchr( name, '/' );
+	base = base ? base + 1 : name;
+	return !Q_stricmp( base, "bloodMark" );
+}
+
+static void UE_StoreMark( int shader, const polyVert_t *verts, int numVerts ) {
+	vec3_t center;
+	vec3_t normal;
+	vec3_t edge;
+	float radius;
+	int i;
+	int got;
+	ueMark_t *mark;
+	if ( !verts || numVerts < 3 || numVerts > 64 || ue_numMarks >= UE_SPIKE_MAX_FX ) {
+		return;
+	}
+	VectorClear( center );
+	for ( i = 0; i < numVerts; i++ ) {
+		VectorAdd( center, verts[i].xyz, center );
+	}
+	VectorScale( center, 1.0f / (float)numVerts, center );
+	got = 0;
+	VectorClear( normal );
+	for ( i = 0; i + 2 < numVerts; i++ ) {
+		vec3_t a, b, c;
+		float len;
+		VectorSubtract( verts[i + 1].xyz, verts[i].xyz, a );
+		VectorSubtract( verts[i + 2].xyz, verts[i].xyz, b );
+		CrossProduct( a, b, c );
+		len = VectorNormalize( c );
+		if ( len > 0.001f ) {
+			VectorScale( c, -1.0f, normal );
+			got = 1;
+			break;
+		}
+	}
+	if ( !got ) {
+		return;
+	}
+	radius = 0.0f;
+	for ( i = 0; i < numVerts; i++ ) {
+		float dist;
+		VectorSubtract( verts[i].xyz, center, edge );
+		dist = VectorLength( edge );
+		if ( dist > radius ) {
+			radius = dist;
+		}
+	}
+	if ( radius < 0.5f ) {
+		return;
+	}
+	mark = &ue_marks[ue_numMarks++];
+	mark->shader = shader;
+	VectorCopy( center, mark->origin );
+	VectorAdd( center, normal, mark->end );
+	mark->radius = radius;
+	mark->rgba[0] = verts[0].modulate[0];
+	mark->rgba[1] = verts[0].modulate[1];
+	mark->rgba[2] = verts[0].modulate[2];
+	mark->rgba[3] = verts[0].modulate[3];
+}
+
+static void UE_CaptureMark( qhandle_t hShader, int numVerts, const polyVert_t *verts, int num ) {
+	int i;
+	if ( !verts || numVerts < 3 || num < 1 ) {
+		return;
+	}
+	if ( !UE_IsMarkShader( UE_ShaderName( hShader ) ) ) {
+		return;
+	}
+	if ( num > UE_SPIKE_MAX_FX ) {
+		num = UE_SPIKE_MAX_FX;
+	}
+	for ( i = 0; i < num; i++ ) {
+		UE_StoreMark( (int)hShader, verts + i * numVerts, numVerts );
+	}
+}
+
 static int UE_SpriteKind( const char *shader ) {
 	if ( UE_Has( shader, "plasma" ) ) {
 		return UE_FX_PLASMA;
@@ -1802,6 +2123,25 @@ static void UE_RenderScene( const refdef_t *fd ) {
 			continue;
 		}
 		UE_PushFx( &frame, UE_SpriteKind( UE_ShaderName( ent->customShader ) ), ent );
+	}
+	/* Marks after beams and sprites, so a rail is not crowded out of the fx list. */
+	for ( i = 0; i < ue_numMarks && frame.numFx < UE_SPIKE_MAX_FX; i++ ) {
+		ueFx_t *fx = &frame.fx[frame.numFx++];
+		const ueMark_t *mark = &ue_marks[i];
+		memset( fx, 0, sizeof( *fx ) );
+		fx->kind = UE_FX_MARK;
+		fx->shader = mark->shader;
+		fx->rgba[0] = mark->rgba[0];
+		fx->rgba[1] = mark->rgba[1];
+		fx->rgba[2] = mark->rgba[2];
+		fx->rgba[3] = mark->rgba[3];
+		fx->radius = mark->radius;
+		/* plasma_mrk blends vertex color. Rotation is otherwise unused on a mark. */
+		if ( Q_stristr( UE_ShaderName( mark->shader ), "plasma_mrk" ) ) {
+			fx->rotation = 1.0f;
+		}
+		VectorCopy( mark->origin, fx->origin );
+		VectorCopy( mark->end, fx->end );
 	}
 	for ( i = 0; i < ue_numScene && frame.numEnts < UE_SPIKE_MAX_ENTS; i++ ) {
 		const refEntity_t *ent = &ue_scene[i];
@@ -2050,7 +2390,7 @@ refexport_t *GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.EndRegistration = UE_NoEndRegistration;
 	re.BeginFrame = UE_BeginFrame;
 	re.EndFrame = UE_EndFrame;
-	re.MarkFragments = UE_NoMarks;
+	re.MarkFragments = UE_MarkFragments;
 	re.LerpTag = UE_LerpTag;
 	re.ModelBounds = UE_ModelBounds;
 	re.ClearScene = UE_ClearScene;
