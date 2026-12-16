@@ -168,9 +168,10 @@ def maximum(mat, a, b, x, y):
 
 def make_q3_lightmap():
     # OpenGL 2 multiplies albedo by the shifted lightmap, then by one overbright
-    # bit. LightScale is that bit (2). TEXCOORD_1 is the atlas. Base color stays
-    # the albedo so a rocket light still adds. Static fills are turned off when
-    # this parent is on the mesh, or the bake would be lit twice.
+    # bit (2). The picture's filmic output of that product is about another 2,
+    # so LightScale is 4. TEXCOORD_1 is the atlas. Base color stays the albedo
+    # so a rocket light still adds. Static fills are turned off when this parent
+    # is on the mesh, or the bake would be lit twice.
     mat = new_material("M_Q3Lightmap")
     set_surface(mat, unreal.BlendMode.BLEND_OPAQUE, unreal.MaterialShadingModel.MSM_DEFAULT_LIT, False)
     # World faces are one-sided. set_surface turns two-sided on for effects.
@@ -187,7 +188,7 @@ def make_q3_lightmap():
     link(uv, "", light, "Coordinates")
     scale = expr(mat, unreal.MaterialExpressionScalarParameter, -820, 460)
     scale.set_editor_property("parameter_name", "LightScale")
-    scale.set_editor_property("default_value", 2.0)
+    scale.set_editor_property("default_value", 4.0)
     tint = expr(mat, unreal.MaterialExpressionMultiply, -460, 40)
     link(albedo, "", tint, "A")
     link(light, "", tint, "B")
@@ -199,6 +200,141 @@ def make_q3_lightmap():
     plug(const1(mat, 1.0, -220, 240), "", unreal.MaterialProperty.MP_ROUGHNESS)
     plug(const1(mat, 0.0, -220, 320), "", unreal.MaterialProperty.MP_SPECULAR)
     plug(const1(mat, 0.0, -220, 400), "", unreal.MaterialProperty.MP_METALLIC)
+    finish(mat)
+
+
+def make_q3_glow():
+    # The last additive stage of a lightmapped shader. Albedo times the atlas,
+    # plus that one map. A wave is Quake's table times identityLight 0.5.
+    # Stretch, scale, then scroll match the stage order these shaders use.
+    # GlowAmount stays 0 until the importer wires a real pulse.
+    mat = new_material("M_Q3Glow")
+    set_surface(mat, unreal.BlendMode.BLEND_OPAQUE, unreal.MaterialShadingModel.MSM_DEFAULT_LIT, False)
+    mat.set_editor_property("two_sided", False)
+    albedo = expr(mat, unreal.MaterialExpressionTextureSampleParameter2D, -1400, -200)
+    albedo.set_editor_property("parameter_name", "Albedo")
+    albedo.set_editor_property("texture", white_texture())
+    light = expr(mat, unreal.MaterialExpressionTextureSampleParameter2D, -1400, 80)
+    light.set_editor_property("parameter_name", "Lightmap")
+    light.set_editor_property("texture", linear_white())
+    light.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    light_uv = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1640, 280)
+    light_uv.set_editor_property("coordinate_index", 1)
+    link(light_uv, "", light, "Coordinates")
+    scale = scalar_param(mat, "LightScale", 4.0, -1400, 420)
+    tint = expr(mat, unreal.MaterialExpressionMultiply, -1040, -40)
+    link(albedo, "", tint, "A")
+    link(light, "", tint, "B")
+    lit = expr(mat, unreal.MaterialExpressionMultiply, -820, -40)
+    link(tint, "", lit, "A")
+    link(scale, "", lit, "B")
+    time = expr(mat, unreal.MaterialExpressionTime, -1640, 620)
+    uv = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1640, 760)
+    stretch = scalar_param(mat, "Stretch", 0.0, -1640, 920)
+    stretch_base = scalar_param(mat, "StretchBase", 0.0, -1640, 1040)
+    stretch_amp = scalar_param(mat, "StretchAmp", 0.0, -1640, 1160)
+    stretch_phase = scalar_param(mat, "StretchPhase", 0.0, -1640, 1280)
+    stretch_freq = scalar_param(mat, "StretchFreq", 0.0, -1640, 1400)
+    scale_s = scalar_param(mat, "ScaleS", 1.0, -1400, 920)
+    scale_t = scalar_param(mat, "ScaleT", 1.0, -1400, 1040)
+    scroll_s = scalar_param(mat, "ScrollS", 0.0, -1400, 1160)
+    scroll_t = scalar_param(mat, "ScrollT", 0.0, -1400, 1280)
+    moved = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+        "float2 uv = UV;\n"
+        "if (Stretch > 0.5) {\n"
+        "    float turns = frac(StretchPhase + Time * StretchFreq);\n"
+        "    float s = 0.0;\n"
+        "    if (Stretch < 1.5) s = sin(turns * 6.28318530718);\n"
+        "    else if (Stretch < 2.5) s = (turns < 0.5) ? 1.0 : -1.0;\n"
+        "    else if (Stretch < 3.5) {\n"
+        "        if (turns < 0.25) s = turns / 0.25;\n"
+        "        else if (turns < 0.5) s = 1.0 - (turns - 0.25) / 0.25;\n"
+        "        else if (turns < 0.75) s = -(turns - 0.5) / 0.25;\n"
+        "        else s = -1.0 + (turns - 0.75) / 0.25;\n"
+        "    } else if (Stretch < 4.5) s = turns;\n"
+        "    else if (Stretch < 5.5) s = 1.0 - turns;\n"
+        "    float w = StretchBase + s * StretchAmp;\n"
+        "    if (abs(w) < 0.001) w = (w < 0.0) ? -0.001 : 0.001;\n"
+        "    float p = 1.0 / w;\n"
+        "    uv = (uv - 0.5) * p + 0.5;\n"
+        "}\n"
+        "uv *= float2(ScaleS, ScaleT);\n"
+        "uv += float2(frac(ScrollS * Time), frac(ScrollT * Time));\n"
+        "return uv;\n",
+        ("UV", "Time", "Stretch", "StretchBase", "StretchAmp", "StretchPhase", "StretchFreq", "ScaleS", "ScaleT", "ScrollS", "ScrollT"),
+        -980,
+        780,
+    )
+    link(uv, "", moved, "UV")
+    link(time, "", moved, "Time")
+    link(stretch, "", moved, "Stretch")
+    link(stretch_base, "", moved, "StretchBase")
+    link(stretch_amp, "", moved, "StretchAmp")
+    link(stretch_phase, "", moved, "StretchPhase")
+    link(stretch_freq, "", moved, "StretchFreq")
+    link(scale_s, "", moved, "ScaleS")
+    link(scale_t, "", moved, "ScaleT")
+    link(scroll_s, "", moved, "ScrollS")
+    link(scroll_t, "", moved, "ScrollT")
+    glow = expr(mat, unreal.MaterialExpressionTextureSampleParameter2D, -620, 700)
+    glow.set_editor_property("parameter_name", "Glow")
+    glow.set_editor_property("texture", white_texture())
+    link(moved, "", glow, "Coordinates")
+    wave = scalar_param(mat, "Wave", 0.0, -620, 980)
+    wave_base = scalar_param(mat, "WaveBase", 0.0, -620, 1100)
+    wave_amp = scalar_param(mat, "WaveAmp", 0.0, -620, 1220)
+    wave_phase = scalar_param(mat, "WavePhase", 0.0, -620, 1340)
+    wave_freq = scalar_param(mat, "WaveFreq", 0.0, -620, 1460)
+    level = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+        "if (Wave < 0.5) return 1.0;\n"
+        "float turns = frac(WavePhase + Time * WaveFreq);\n"
+        "float s = 0.0;\n"
+        "if (Wave < 1.5) s = sin(turns * 6.28318530718);\n"
+        "else if (Wave < 2.5) s = (turns < 0.5) ? 1.0 : -1.0;\n"
+        "else if (Wave < 3.5) {\n"
+        "    if (turns < 0.25) s = turns / 0.25;\n"
+        "    else if (turns < 0.5) s = 1.0 - (turns - 0.25) / 0.25;\n"
+        "    else if (turns < 0.75) s = -(turns - 0.5) / 0.25;\n"
+        "    else s = -1.0 + (turns - 0.75) / 0.25;\n"
+        "} else if (Wave < 4.5) s = turns;\n"
+        "else if (Wave < 5.5) s = 1.0 - turns;\n"
+        "else return 1.0;\n"
+        "return saturate((WaveBase + s * WaveAmp) * 0.5);\n",
+        ("Time", "Wave", "WaveBase", "WaveAmp", "WavePhase", "WaveFreq"),
+        -280,
+        980,
+    )
+    link(time, "", level, "Time")
+    link(wave, "", level, "Wave")
+    link(wave_base, "", level, "WaveBase")
+    link(wave_amp, "", level, "WaveAmp")
+    link(wave_phase, "", level, "WavePhase")
+    link(wave_freq, "", level, "WaveFreq")
+    glow_rgb = expr(mat, unreal.MaterialExpressionComponentMask, -280, 720)
+    glow_rgb.set_editor_property("r", True)
+    glow_rgb.set_editor_property("g", True)
+    glow_rgb.set_editor_property("b", True)
+    glow_rgb.set_editor_property("a", False)
+    link(glow, "", glow_rgb, "Input")
+    pulsed = expr(mat, unreal.MaterialExpressionMultiply, -40, 760)
+    link(glow_rgb, "", pulsed, "A")
+    link(level, "", pulsed, "B")
+    amount = scalar_param(mat, "GlowAmount", 0.0, -40, 980)
+    pulse = expr(mat, unreal.MaterialExpressionMultiply, 180, 760)
+    link(pulsed, "", pulse, "A")
+    link(amount, "", pulse, "B")
+    emit = expr(mat, unreal.MaterialExpressionAdd, 400, 200)
+    link(lit, "", emit, "A")
+    link(pulse, "", emit, "B")
+    plug(emit, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    plug(albedo, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    plug(const1(mat, 1.0, 400, 400), "", unreal.MaterialProperty.MP_ROUGHNESS)
+    plug(const1(mat, 0.0, 400, 480), "", unreal.MaterialProperty.MP_SPECULAR)
+    plug(const1(mat, 0.0, 400, 560), "", unreal.MaterialProperty.MP_METALLIC)
     finish(mat)
 
 
@@ -534,7 +670,23 @@ def make_fire_sheet(fire_tex):
     link(fire_rgb, "", mixed, "A")
     link(stone_rgb, "", mixed, "B")
     link(stone, "A", mixed, "Alpha")
-    plug(mixed, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    # The composite is the Quake stages before the lightmap. Default white
+    # and scale 1 leave a sheet with no atlas unchanged.
+    light = expr(mat, unreal.MaterialExpressionTextureSampleParameter2D, 320, 260)
+    light.set_editor_property("parameter_name", "Lightmap")
+    light.set_editor_property("texture", linear_white())
+    light.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    light_uv = expr(mat, unreal.MaterialExpressionTextureCoordinate, 80, 400)
+    light_uv.set_editor_property("coordinate_index", 1)
+    link(light_uv, "", light, "Coordinates")
+    light_scale = scalar_param(mat, "LightScale", 1.0, 320, 500)
+    tinted = expr(mat, unreal.MaterialExpressionMultiply, 560, 80)
+    link(mixed, "", tinted, "A")
+    link(light, "", tinted, "B")
+    emit = expr(mat, unreal.MaterialExpressionMultiply, 780, 80)
+    link(tinted, "", emit, "A")
+    link(light_scale, "", emit, "B")
+    plug(emit, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     finish(mat)
 
 
@@ -783,9 +935,22 @@ def conduit_only():
     print("IMPORT q3dm6 blend slots {0}".format(slot))
 
 
+def fire_only():
+    make_fire_sheet(import_firegorre())
+
+
+def glow_only():
+    make_q3_glow()
+
+
 if __name__ == "__main__":
     import os
-    if os.environ.get("IOQ3_SPIKE_ONLY") == "conduit":
+    only = os.environ.get("IOQ3_SPIKE_ONLY")
+    if only == "conduit":
         conduit_only()
+    elif only == "fire":
+        fire_only()
+    elif only == "glow":
+        glow_only()
     else:
         main()

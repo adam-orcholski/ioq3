@@ -501,6 +501,28 @@ typedef struct porterText_s {
 	int	cap;
 } porterText_t;
 
+/* The last GL_ONE GL_ONE stage after a lightmap multiply. wave and stretch
+   use 0 for none, 1 sin, 2 square, 3 triangle, 4 sawtooth, 5 inverse sawtooth.
+   scale stays 1, 1 when the stage has no tcMod scale. */
+typedef struct porterGlow_s {
+	int	present;
+	int	clampTex;
+	char	texture[96];
+	char	uri[160];
+	int	wave;
+	float	waveBase;
+	float	waveAmp;
+	float	wavePhase;
+	float	waveFreq;
+	float	scroll[2];
+	float	scale[2];
+	int	stretch;
+	float	stretchBase;
+	float	stretchAmp;
+	float	stretchPhase;
+	float	stretchFreq;
+} porterGlow_t;
+
 typedef struct expPrim_s {
 	int	mesh;
 	int	idxOff;
@@ -510,6 +532,7 @@ typedef struct expPrim_s {
 	char	texture[96];
 	char	source[12];
 	char	odd[32];
+	porterGlow_t	glow;
 } expPrim_t;
 
 typedef struct porterShader_s {
@@ -520,6 +543,7 @@ typedef struct porterShader_s {
 	int	hasFog;
 	float	fogColor[3];
 	float	fogDepth;
+	porterGlow_t	glow;
 } porterShader_t;
 
 typedef struct expMesh_s {
@@ -549,6 +573,7 @@ typedef struct expSlot_s {
 	char	texture[96];
 	char	family[16];
 	char	uri[160];
+	porterGlow_t	glow;
 	int	posOff;
 	int	nrmOff;
 	int	uvOff;
@@ -780,7 +805,9 @@ static int PorterBlendRank( const char *a, const char *b ) {
 	if ( !b || !b[0] ) {
 		return 1;
 	}
-	if ( PorterFactor( a, "GL_DST_COLOR", "dst_color" ) && PorterFactor( b, "GL_ZERO", "zero" ) ) {
+	if ( PorterFactor( a, "GL_DST_COLOR", "dst_color" ) &&
+		( PorterFactor( b, "GL_ZERO", "zero" ) ||
+		  PorterFactor( b, "GL_ONE_MINUS_DST_ALPHA", "one_minus_dst_alpha" ) ) ) {
 		return 0;
 	}
 	if ( PorterFactor( a, "GL_ZERO", "zero" ) && PorterFactor( b, "GL_SRC_COLOR", "src_color" ) ) {
@@ -864,12 +891,15 @@ static void PorterDescribe( const porterShader_t *tab, int count, expPrim_t *pri
 		Q_strncpyz( prim->texture, hit->texture, sizeof( prim->texture ) );
 		Q_strncpyz( prim->source, "script", sizeof( prim->source ) );
 		Q_strncpyz( prim->odd, hit->odd, sizeof( prim->odd ) );
+		prim->glow = hit->glow;
+		prim->glow.uri[0] = '\0';
 		return;
 	}
 	Q_strncpyz( prim->family, "opaque", sizeof( prim->family ) );
 	Q_strncpyz( prim->texture, prim->shader, sizeof( prim->texture ) );
 	Q_strncpyz( prim->source, "implicit", sizeof( prim->source ) );
 	prim->odd[0] = '\0';
+	memset( &prim->glow, 0, sizeof( prim->glow ) );
 }
 
 /* The albedo is the stage whose file stem is the shader's last path
@@ -917,6 +947,92 @@ static void PorterNoteImage( char *texture, int textureLen, int *named, const ch
 	}
 }
 
+static int PorterWaveId( const char *func ) {
+	if ( !Q_stricmp( func, "sin" ) ) {
+		return 1;
+	}
+	if ( !Q_stricmp( func, "square" ) ) {
+		return 2;
+	}
+	if ( !Q_stricmp( func, "triangle" ) ) {
+		return 3;
+	}
+	if ( !Q_stricmp( func, "sawtooth" ) ) {
+		return 4;
+	}
+	if ( !Q_stricmp( func, "inversesawtooth" ) ) {
+		return 5;
+	}
+	return 0;
+}
+
+/* One shader stage. The glow is whichever additive stage closed last, after
+   the lightmap multiply had already been seen. */
+typedef struct porterStage_s {
+	char	image[96];
+	int	clampTex;
+	int	additive;
+	int	wave;
+	float	waveBase;
+	float	waveAmp;
+	float	wavePhase;
+	float	waveFreq;
+	float	scroll[2];
+	int	hasScroll;
+	float	scale[2];
+	int	hasScale;
+	int	stretch;
+	float	stretchBase;
+	float	stretchAmp;
+	float	stretchPhase;
+	float	stretchFreq;
+} porterStage_t;
+
+static void PorterStageReset( porterStage_t *stage ) {
+	memset( stage, 0, sizeof( *stage ) );
+	stage->scale[0] = 1.0f;
+	stage->scale[1] = 1.0f;
+}
+
+static void PorterStageCommit( porterGlow_t *glow, const porterStage_t *stage, int sawFilter ) {
+	if ( !sawFilter || !stage->additive || !stage->image[0] || stage->image[0] == '$' ) {
+		return;
+	}
+	memset( glow, 0, sizeof( *glow ) );
+	glow->present = 1;
+	glow->clampTex = stage->clampTex;
+	Q_strncpyz( glow->texture, stage->image, sizeof( glow->texture ) );
+	glow->wave = stage->wave;
+	glow->waveBase = stage->waveBase;
+	glow->waveAmp = stage->waveAmp;
+	glow->wavePhase = stage->wavePhase;
+	glow->waveFreq = stage->waveFreq;
+	if ( stage->hasScroll ) {
+		glow->scroll[0] = stage->scroll[0];
+		glow->scroll[1] = stage->scroll[1];
+	}
+	glow->scale[0] = stage->hasScale ? stage->scale[0] : 1.0f;
+	glow->scale[1] = stage->hasScale ? stage->scale[1] : 1.0f;
+	if ( stage->stretch ) {
+		glow->stretch = stage->stretch;
+		glow->stretchBase = stage->stretchBase;
+		glow->stretchAmp = stage->stretchAmp;
+		glow->stretchPhase = stage->stretchPhase;
+		glow->stretchFreq = stage->stretchFreq;
+	}
+}
+
+/* One token on this line. A brace is left for the structure parser. */
+static int PorterLineArg( char **p, char *out, int outLen ) {
+	char *tok = COM_ParseExt( p, qfalse );
+	out[0] = '\0';
+	if ( !tok[0] || tok[0] == '{' || tok[0] == '}' ) {
+		return 0;
+	}
+	Q_strncpyz( out, tok, outLen );
+	return 1;
+}
+
 /* An argument that is a brace belongs to the shader structure, not the keyword. */
 static void PorterArg( char **p, int *depth, char *out, int outLen ) {
 	char *tok = COM_ParseExt( p, qtrue );
@@ -949,9 +1065,13 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 		int hasFog = 0;
 		int sawAlpha = 0;
 		int sawFilter = 0;
+		int sawSrcAlpha = 0;
+		int nonsolid = 0;
 		int cover = 0;
 		float fogColor[3];
 		float fogDepth = 0;
+		porterGlow_t glow;
+		porterStage_t stage;
 		tok = COM_ParseExt( &p, qtrue );
 		if ( !tok[0] && !p ) {
 			break;
@@ -972,6 +1092,8 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 		depth = 1;
 		texture[0] = '\0';
 		named = 0;
+		memset( &glow, 0, sizeof( glow ) );
+		PorterStageReset( &stage );
 		while ( depth > 0 ) {
 			char key[64];
 			tok = COM_ParseExt( &p, qtrue );
@@ -979,10 +1101,16 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 				break;
 			}
 			if ( tok[0] == '{' ) {
+				if ( depth == 1 ) {
+					PorterStageReset( &stage );
+				}
 				depth++;
 				continue;
 			}
 			if ( tok[0] == '}' ) {
+				if ( depth == 2 ) {
+					PorterStageCommit( &glow, &stage, sawFilter );
+				}
 				depth--;
 				continue;
 			}
@@ -996,6 +1124,8 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 					/* Fog and water sheets stay see-through. A solid skin
 					   that only multiplies the lightmap does not. */
 					cover = 1;
+				} else if ( !Q_stricmp( arg, "nonsolid" ) ) {
+					nonsolid = 1;
 				}
 			} else if ( !Q_stricmp( key, "skyparms" ) ) {
 				rank = 3;
@@ -1006,6 +1136,63 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 				PorterArg( &p, &depth, arg, (int)sizeof( arg ) );
 				if ( !Q_stricmp( arg, "turb" ) ) {
 					turb = 1;
+				} else if ( depth == 2 && !Q_stricmp( arg, "scroll" ) ) {
+					char a[32];
+					char b[32];
+					if ( PorterLineArg( &p, a, (int)sizeof( a ) ) && PorterLineArg( &p, b, (int)sizeof( b ) ) ) {
+						stage.scroll[0] = (float)atof( a );
+						stage.scroll[1] = (float)atof( b );
+						stage.hasScroll = 1;
+					}
+				} else if ( depth == 2 && !Q_stricmp( arg, "scale" ) ) {
+					char a[32];
+					char b[32];
+					if ( PorterLineArg( &p, a, (int)sizeof( a ) ) && PorterLineArg( &p, b, (int)sizeof( b ) ) ) {
+						stage.scale[0] = (float)atof( a );
+						stage.scale[1] = (float)atof( b );
+						stage.hasScale = 1;
+					}
+				} else if ( depth == 2 && !Q_stricmp( arg, "stretch" ) ) {
+					char func[32];
+					char n0[32];
+					char n1[32];
+					char n2[32];
+					char n3[32];
+					int id;
+					if ( PorterLineArg( &p, func, (int)sizeof( func ) ) &&
+						PorterLineArg( &p, n0, (int)sizeof( n0 ) ) &&
+						PorterLineArg( &p, n1, (int)sizeof( n1 ) ) &&
+						PorterLineArg( &p, n2, (int)sizeof( n2 ) ) &&
+						PorterLineArg( &p, n3, (int)sizeof( n3 ) ) &&
+						( id = PorterWaveId( func ) ) != 0 ) {
+						stage.stretch = id;
+						stage.stretchBase = (float)atof( n0 );
+						stage.stretchAmp = (float)atof( n1 );
+						stage.stretchPhase = (float)atof( n2 );
+						stage.stretchFreq = (float)atof( n3 );
+					}
+				}
+			} else if ( !Q_stricmp( key, "rgbGen" ) ) {
+				char kind[32];
+				if ( PorterLineArg( &p, kind, (int)sizeof( kind ) ) && depth == 2 && !Q_stricmp( kind, "wave" ) ) {
+					char func[32];
+					char n0[32];
+					char n1[32];
+					char n2[32];
+					char n3[32];
+					int id;
+					if ( PorterLineArg( &p, func, (int)sizeof( func ) ) &&
+						PorterLineArg( &p, n0, (int)sizeof( n0 ) ) &&
+						PorterLineArg( &p, n1, (int)sizeof( n1 ) ) &&
+						PorterLineArg( &p, n2, (int)sizeof( n2 ) ) &&
+						PorterLineArg( &p, n3, (int)sizeof( n3 ) ) &&
+						( id = PorterWaveId( func ) ) != 0 ) {
+						stage.wave = id;
+						stage.waveBase = (float)atof( n0 );
+						stage.waveAmp = (float)atof( n1 );
+						stage.wavePhase = (float)atof( n2 );
+						stage.waveFreq = (float)atof( n3 );
+					}
 				}
 			} else if ( !Q_stricmp( key, "blendfunc" ) ) {
 				char a[64];
@@ -1020,8 +1207,18 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 				if ( blend == 0 ) {
 					sawFilter = 1;
 				}
+				if ( !Q_stricmp( a, "blend" ) ||
+					( PorterFactor( a, "GL_SRC_ALPHA", "src_alpha" ) &&
+					  PorterFactor( b, "GL_ONE_MINUS_SRC_ALPHA", "one_minus_src_alpha" ) ) ) {
+					sawSrcAlpha = 1;
+				}
 				if ( rank < 3 && blend > rank ) {
 					rank = blend;
+				}
+				if ( depth == 2 && blend == 2 &&
+					( !Q_stricmp( a, "add" ) || !Q_stricmp( a, "GL_add" ) ||
+					  ( PorterFactor( a, "GL_ONE", "one" ) && PorterFactor( b, "GL_ONE", "one" ) ) ) ) {
+					stage.additive = 1;
 				}
 			} else if ( !Q_stricmp( key, "alphafunc" ) ) {
 				/* Cutout. A following lightmap filter must not turn the
@@ -1034,6 +1231,10 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 				char arg[96];
 				PorterArg( &p, &depth, arg, (int)sizeof( arg ) );
 				PorterNoteImage( texture, (int)sizeof( texture ), &named, name, arg );
+				if ( depth == 2 && arg[0] && arg[0] != '$' ) {
+					Q_strncpyz( stage.image, arg, sizeof( stage.image ) );
+					stage.clampTex = !Q_stricmp( key, "clampmap" );
+				}
 			} else if ( !Q_stricmp( key, "fogparms" ) ) {
 				char *t;
 				float color[3];
@@ -1094,12 +1295,30 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 						break;
 					}
 					PorterNoteImage( texture, (int)sizeof( texture ), &named, name, frame );
+					if ( depth == 2 && frame[0] && frame[0] != '$' && frame[0] != '{' && frame[0] != '}' && !stage.image[0] ) {
+						Q_strncpyz( stage.image, frame, sizeof( stage.image ) );
+						stage.clampTex = 0;
+					}
 				}
 			}
 		}
 		memset( &rec, 0, sizeof( rec ) );
 		Q_strncpyz( rec.name, name, sizeof( rec.name ) );
 		Q_strncpyz( rec.texture, texture, sizeof( rec.texture ) );
+		/* A lightmap modulate is the surface. Earlier decorative blends
+		   were sending the carved door to the see-through mesh, so the
+		   atlas never reached it. A nonsolid alpha card such as
+		   chapthroatooz stays see-through. Fog, water, sky, and cutout
+		   grates stay see-through. The last additive pulse stays with the
+		   solid surface. */
+		{
+			int keepGlow = sawFilter && !cover && !sawAlpha && !( nonsolid && sawSrcAlpha ) && rank > 0 && rank < 3;
+			if ( keepGlow ) {
+				rank = 0;
+			} else {
+				memset( &glow, 0, sizeof( glow ) );
+			}
+		}
 		if ( cover && rank < 1 ) {
 			rank = 1;
 		}
@@ -1109,6 +1328,7 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 		PorterRankFamily( rank, rec.family, (int)sizeof( rec.family ) );
 		PorterOddText( rec.odd, (int)sizeof( rec.odd ), deform, turb, anim );
 		rec.hasFog = hasFog;
+		rec.glow = glow;
 		if ( hasFog ) {
 			rec.fogColor[0] = fogColor[0];
 			rec.fogColor[1] = fogColor[1];
@@ -1181,13 +1401,38 @@ static int PorterPrimIsOpaque( const expPrim_t *prim ) {
 	return strcmp( prim->family, "opaque" ) == 0;
 }
 
+static int PorterGlowSame( const porterGlow_t *a, const porterGlow_t *b ) {
+	if ( !a->present && !b->present ) {
+		return 1;
+	}
+	if ( !a->present || !b->present || a->clampTex != b->clampTex || a->wave != b->wave || a->stretch != b->stretch ) {
+		return 0;
+	}
+	if ( strcmp( a->texture, b->texture ) != 0 ) {
+		return 0;
+	}
+	if ( a->waveBase != b->waveBase || a->waveAmp != b->waveAmp || a->wavePhase != b->wavePhase || a->waveFreq != b->waveFreq ) {
+		return 0;
+	}
+	if ( a->scroll[0] != b->scroll[0] || a->scroll[1] != b->scroll[1] ) {
+		return 0;
+	}
+	if ( a->scale[0] != b->scale[0] || a->scale[1] != b->scale[1] ) {
+		return 0;
+	}
+	if ( a->stretchBase != b->stretchBase || a->stretchAmp != b->stretchAmp || a->stretchPhase != b->stretchPhase || a->stretchFreq != b->stretchFreq ) {
+		return 0;
+	}
+	return 1;
+}
+
 static int PorterSlotMatches( const expSlot_t *slot, const expPrim_t *prim, int wantOpaque ) {
 	const char *tex = prim->texture[0] ? prim->texture : "(none)";
 	int opaque = PorterPrimIsOpaque( prim );
 	if ( !strcmp( prim->family, "sky" ) || ( wantOpaque ? !opaque : opaque ) ) {
 		return 0;
 	}
-	if ( strcmp( tex, slot->texture ) != 0 || strcmp( prim->family, slot->family ) != 0 ) {
+	if ( strcmp( tex, slot->texture ) != 0 || strcmp( prim->family, slot->family ) != 0 || !PorterGlowSame( &slot->glow, &prim->glow ) ) {
 		return 0;
 	}
 	return 1;
@@ -1215,7 +1460,7 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 					continue;
 				}
 				for ( s = begin; s < *outCount; s++ ) {
-					if ( strcmp( slots[s].texture, tex ) == 0 && strcmp( slots[s].family, prim->family ) == 0 ) {
+					if ( strcmp( slots[s].texture, tex ) == 0 && strcmp( slots[s].family, prim->family ) == 0 && PorterGlowSame( &slots[s].glow, &prim->glow ) ) {
 						found = 1;
 						break;
 					}
@@ -1232,6 +1477,8 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 				slots[*outCount].opaque = wantOpaque;
 				Q_strncpyz( slots[*outCount].texture, tex, sizeof( slots[*outCount].texture ) );
 				Q_strncpyz( slots[*outCount].family, prim->family, sizeof( slots[*outCount].family ) );
+				slots[*outCount].glow = prim->glow;
+				slots[*outCount].glow.uri[0] = '\0';
 				( *outCount )++;
 			}
 			for ( s = begin; s < *outCount; s++ ) {
@@ -1676,89 +1923,113 @@ static unsigned char *PorterDecodeTga( const unsigned char *raw, int size, int *
 	return rgba;
 }
 
-/* Copy the pak bytes beside the glTF. A missing file leaves the slot gray and does not fail the export. TGA is rewritten as PNG. */
+/* Copy one pak picture beside the glTF. TGA is rewritten as PNG. A missing file leaves uri empty. */
+static int PorterStoreImage( FILE *fp, const char *outDir, const char *texture, char *uri, int uriLen ) {
+	porterMap_t file;
+	unsigned char *raw;
+	char err[120];
+	char dirPath[520];
+	char full[520];
+	int size = 0;
+	int k;
+	FILE *out;
+	uri[0] = '\0';
+	if ( !texture || !texture[0] || texture[0] == '$' || !strcmp( texture, "(none)" ) ) {
+		return 0;
+	}
+	if ( !PorterLoadTexture( fp, texture, &file ) ) {
+		return 0;
+	}
+	raw = Extract( fp, &file, &size, err, (int)sizeof( err ) );
+	if ( !raw ) {
+		return 0;
+	}
+	{
+		char stored[PORTER_NAME];
+		unsigned char *rgba = NULL;
+		int tw = 0;
+		int th = 0;
+		int isTga;
+		Q_strncpyz( stored, file.name, sizeof( stored ) );
+		isTga = PorterEnds( stored, ".tga" );
+		if ( isTga ) {
+			rgba = PorterDecodeTga( raw, size, &tw, &th );
+			free( raw );
+			raw = NULL;
+			if ( !rgba || (int)strlen( stored ) < 4 ) {
+				free( rgba );
+				return 0;
+			}
+			memcpy( stored + strlen( stored ) - 4, ".png", 5 );
+		}
+		PorterJoin( dirPath, (int)sizeof( dirPath ), outDir, "tex" );
+		if ( (int)strlen( dirPath ) + 1 + (int)strlen( stored ) + 1 >= (int)sizeof( full ) ) {
+			free( raw );
+			free( rgba );
+			return 0;
+		}
+		snprintf( full, sizeof( full ), "%s/%s", dirPath, stored );
+		for ( k = 0; full[k]; k++ ) {
+			if ( full[k] == '/' ) {
+				full[k] = '\\';
+			}
+		}
+		PorterEnsureParent( full );
+		if ( isTga ) {
+			if ( !PorterWritePng( full, rgba, tw, th ) ) {
+				free( rgba );
+				return 0;
+			}
+			free( rgba );
+		} else {
+			out = fopen( full, "wb" );
+			if ( !out || fwrite( raw, 1, (size_t)size, out ) != (size_t)size ) {
+				if ( out ) {
+					fclose( out );
+				}
+				free( raw );
+				return 0;
+			}
+			fclose( out );
+			free( raw );
+		}
+		snprintf( uri, (size_t)uriLen, "tex/%s", stored );
+		return 1;
+	}
+}
+
+/* Copy the pak bytes beside the glTF. A missing file leaves the slot gray and does not fail the export. */
 static void PorterExtractAlbedo( FILE *fp, const char *outDir, expSlot_t *slots, int nslots, int *ok, int *miss ) {
 	int s;
 	*ok = 0;
 	*miss = 0;
 	for ( s = 0; s < nslots; s++ ) {
-		porterMap_t file;
-		unsigned char *raw;
-		char err[120];
-		char dirPath[520];
-		char full[520];
-		int size = 0;
-		int k;
-		FILE *out;
 		slots[s].uri[0] = '\0';
 		if ( slots[s].verts <= 0 ) {
 			continue;
 		}
-		if ( !PorterLoadTexture( fp, slots[s].texture, &file ) ) {
+		if ( !PorterStoreImage( fp, outDir, slots[s].texture, slots[s].uri, (int)sizeof( slots[s].uri ) ) ) {
 			( *miss )++;
 			continue;
 		}
-		raw = Extract( fp, &file, &size, err, (int)sizeof( err ) );
-		if ( !raw ) {
+		( *ok )++;
+	}
+}
+
+static void PorterExtractGlow( FILE *fp, const char *outDir, expSlot_t *slots, int nslots, int *ok, int *miss ) {
+	int s;
+	*ok = 0;
+	*miss = 0;
+	for ( s = 0; s < nslots; s++ ) {
+		slots[s].glow.uri[0] = '\0';
+		if ( !slots[s].glow.present || slots[s].verts <= 0 ) {
+			continue;
+		}
+		if ( !PorterStoreImage( fp, outDir, slots[s].glow.texture, slots[s].glow.uri, (int)sizeof( slots[s].glow.uri ) ) ) {
 			( *miss )++;
 			continue;
 		}
-		{
-			char stored[PORTER_NAME];
-			unsigned char *rgba = NULL;
-			int tw = 0;
-			int th = 0;
-			int isTga;
-			Q_strncpyz( stored, file.name, sizeof( stored ) );
-			isTga = PorterEnds( stored, ".tga" );
-			if ( isTga ) {
-				rgba = PorterDecodeTga( raw, size, &tw, &th );
-				free( raw );
-				raw = NULL;
-				if ( !rgba || (int)strlen( stored ) < 4 ) {
-					free( rgba );
-					( *miss )++;
-					continue;
-				}
-				memcpy( stored + strlen( stored ) - 4, ".png", 5 );
-			}
-			PorterJoin( dirPath, (int)sizeof( dirPath ), outDir, "tex" );
-			if ( (int)strlen( dirPath ) + 1 + (int)strlen( stored ) + 1 >= (int)sizeof( full ) ) {
-				free( raw );
-				free( rgba );
-				( *miss )++;
-				continue;
-			}
-			snprintf( full, sizeof( full ), "%s/%s", dirPath, stored );
-			for ( k = 0; full[k]; k++ ) {
-				if ( full[k] == '/' ) {
-					full[k] = '\\';
-				}
-			}
-			PorterEnsureParent( full );
-			if ( isTga ) {
-				if ( !PorterWritePng( full, rgba, tw, th ) ) {
-					free( rgba );
-					( *miss )++;
-					continue;
-				}
-				free( rgba );
-			} else {
-				out = fopen( full, "wb" );
-				if ( !out || fwrite( raw, 1, (size_t)size, out ) != (size_t)size ) {
-					if ( out ) {
-						fclose( out );
-					}
-					free( raw );
-					( *miss )++;
-					continue;
-				}
-				fclose( out );
-				free( raw );
-			}
-			snprintf( slots[s].uri, sizeof( slots[s].uri ), "tex/%s", stored );
-			( *ok )++;
-		}
+		( *ok )++;
 	}
 }
 
@@ -1962,7 +2233,8 @@ static void PorterMeshName( char *name, int nameLen, int modelIndex, int opaque,
 /* GL2 defaults: r_mapOverBrightBits 2, r_overBrightBits 1. The upload shifts
    the lightmap by one bit and keeps the hue when a channel clips. The shader
    then multiplies by 2. The atlas stores the shifted byte. M_Q3Lightmap
-   multiplies by LightScale 2. Page UVs stay in that page. A 2 texel gutter
+   multiplies by LightScale 4, which is that bit times the picture display
+   scale. Page UVs stay in that page. A 2 texel gutter
    keeps bilinear samples off the next page. A page number below 0 samples
    the white page, which is fullbright. */
 #define PORTER_LIGHT_SIZE 128
@@ -2131,6 +2403,27 @@ static int PorterWriteLightmap( const unsigned char *bsp, int bspSize, const cha
 
 static int PorterSlotStride( const expSlot_t *slot ) {
 	return slot->lmOff >= 0 ? 5 : 4;
+}
+
+static int PorterWriteMaterialTail( porterText_t *json, const char *alpha, const char *family, const porterGlow_t *glow ) {
+	if ( !PorterTextAddf( json, ", \"alphaMode\": \"%s\", \"extras\": {\"quakeBlend\": \"%s\"", alpha, family ) ) {
+		return 0;
+	}
+	if ( glow && glow->present && glow->uri[0] ) {
+		if ( !PorterTextAdd( json, ", \"glow\": " ) || !PorterJsonString( json, glow->uri ) ) {
+			return 0;
+		}
+		if ( !PorterTextAddf( json, ", \"glowClamp\": %d, \"wave\": %d, \"waveBase\": %.8g, \"waveAmp\": %.8g, \"wavePhase\": %.8g, \"waveFreq\": %.8g, \"scrollS\": %.8g, \"scrollT\": %.8g, \"scaleS\": %.8g, \"scaleT\": %.8g, \"stretch\": %d, \"stretchBase\": %.8g, \"stretchAmp\": %.8g, \"stretchPhase\": %.8g, \"stretchFreq\": %.8g",
+			glow->clampTex, glow->wave,
+			glow->waveBase, glow->waveAmp, glow->wavePhase, glow->waveFreq,
+			glow->scroll[0], glow->scroll[1],
+			glow->scale[0], glow->scale[1],
+			glow->stretch,
+			glow->stretchBase, glow->stretchAmp, glow->stretchPhase, glow->stretchFreq ) ) {
+			return 0;
+		}
+	}
+	return PorterTextAdd( json, "}}" );
 }
 
 static int PorterWriteGltf( porterText_t *json, const char *binName, int binBytes, const expMesh_t *meshes, int numMeshes, const expSlot_t *slots, int nslots, const expSky_t *sky, const char *lightUri ) {
@@ -2323,7 +2616,7 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 					goto fail;
 				}
 			}
-			if ( !PorterTextAddf( json, ", \"alphaMode\": \"%s\", \"extras\": {\"quakeBlend\": \"%s\"}}", alpha, family ) ) {
+			if ( !PorterWriteMaterialTail( json, alpha, family, &slots[s].glow ) ) {
 				goto fail;
 			}
 		}
@@ -3216,6 +3509,12 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 		goto done;
 	}
 	PorterExtractAlbedo( fp, outDir, slots, nslots, &albedoOk, &albedoMiss );
+	{
+		int glowOk = 0;
+		int glowMiss = 0;
+		PorterExtractGlow( fp, outDir, slots, nslots, &glowOk, &glowMiss );
+		printf( "glow images %d missing %d\n", glowOk, glowMiss );
+	}
 	if ( !PorterBuildSky( &bin, fp, outDir, drawn, drawnN, prims, primN, &sky, &albedoOk, &albedoMiss ) ) {
 		fprintf( stderr, "could not build the sky dome\n" );
 		goto done;
@@ -3318,14 +3617,16 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 				const expMesh_t *em = &drawn[models[i].meshSlot];
 				for ( p = 0; p < em->primCount; p++ ) {
 					const expPrim_t *prim = &prims[em->prim0 + p];
-					fprintf( out, "  section %d shader %s family %s texture %s source %s odd %s indices %d\n",
+					fprintf( out, "  section %d shader %s family %s texture %s source %s odd %s indices %d%s%s\n",
 						p,
 						prim->shader[0] ? prim->shader : "(none)",
 						prim->family,
 						prim->texture[0] ? prim->texture : "(none)",
 						prim->source[0] ? prim->source : "implicit",
 						prim->odd[0] ? prim->odd : "-",
-						prim->idxCount );
+						prim->idxCount,
+						prim->glow.present ? " glow " : "",
+						prim->glow.present ? prim->glow.texture : "" );
 				}
 			}
 		}
@@ -3394,7 +3695,7 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 		}
 	}
 	{
-		int nOpaque = 0, nTrans = 0, nAdd = 0, nSky = 0, nScript = 0, nImplicit = 0, nOdd = 0;
+		int nOpaque = 0, nTrans = 0, nAdd = 0, nSky = 0, nScript = 0, nImplicit = 0, nOdd = 0, nGlow = 0;
 		int pi;
 		for ( pi = 0; pi < primN; pi++ ) {
 			if ( !strcmp( prims[pi].family, "sky" ) ) {
@@ -3414,10 +3715,14 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 			if ( prims[pi].odd[0] ) {
 				nOdd++;
 			}
+			if ( prims[pi].glow.present ) {
+				nGlow++;
+			}
 		}
 		printf( "shaders %d from %d scripts\n", shaderCount, scriptCount );
 		printf( "sections script %d implicit %d odd %d\n", nScript, nImplicit, nOdd );
 		printf( "families opaque %d translucent %d additive %d sky %d\n", nOpaque, nTrans, nAdd, nSky );
+		printf( "glow sections %d\n", nGlow );
 	}
 	printf( "wrote %s\n", gltfPath );
 	rc = 0;

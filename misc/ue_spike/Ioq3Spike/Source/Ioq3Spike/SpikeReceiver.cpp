@@ -1788,6 +1788,17 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 					Mid->SetTextureParameterValue(TEXT("Fire"), FireTex);
 					Mid->SetScalarParameterValue(TEXT("Scale"), FireScale);
 					Mid->SetScalarParameterValue(TEXT("TurbFreq"), FireFreq);
+					/* The carved door's lightmap modulates the fire composite.
+					   A sheet with no atlas keeps the white default. */
+					float LightScale = 1.f;
+					UTexture* LightTex = nullptr;
+					if (Src->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("LightScale")), LightScale)
+						&& Src->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("Lightmap")), LightTex)
+						&& LightTex)
+					{
+						Mid->SetTextureParameterValue(TEXT("Lightmap"), LightTex);
+						Mid->SetScalarParameterValue(TEXT("LightScale"), LightScale);
+					}
 					Mesh->SetMaterial(Slot, Mid);
 					ModelMaterials.Add(Mid);
 					Fires++;

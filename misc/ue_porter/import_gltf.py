@@ -71,6 +71,89 @@ def lightmap_parent():
     return parent
 
 
+def glow_parent():
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import make_spike_materials
+    make_spike_materials.make_q3_glow()
+    parent = unreal.EditorAssetLibrary.load_asset("/Game/Spike/M_Q3Glow")
+    if parent is None:
+        fail("M_Q3Glow is missing")
+    return parent
+
+
+def extra_float(extras, key, default):
+    if key not in extras:
+        return default
+    try:
+        return float(extras[key])
+    except (TypeError, ValueError):
+        fail("glow " + key + " is not a number")
+
+
+def load_glow_texture(uri, clamp, cache):
+    # The pulse is not a glTF image. Interchange would shift the lightmap
+    # index if it were. The porter already wrote the PNG beside the glTF.
+    if uri in cache:
+        return cache[uri]
+    gltf = os.environ.get("IOQ3_PORTER_GLTF", "")
+    full = os.path.normpath(os.path.join(os.path.dirname(gltf), uri.replace("/", os.sep)))
+    if not os.path.isfile(full):
+        fail("glow image missing " + uri)
+    stem = os.path.splitext(os.path.basename(full))[0].replace(".", "_")
+    dest = "/Game/Porter/" + os.path.splitext(os.path.basename(gltf))[0]
+    asset_path = dest + "/" + stem
+    if not unreal.EditorAssetLibrary.does_asset_exist(asset_path):
+        task = unreal.AssetImportTask()
+        task.filename = full
+        task.destination_path = dest
+        task.destination_name = stem
+        task.automated = True
+        task.save = True
+        task.replace_existing = True
+        unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
+    tex = unreal.EditorAssetLibrary.load_asset(asset_path)
+    if tex is None:
+        fail("could not import glow " + uri)
+    address = unreal.TextureAddress.TA_CLAMP if clamp else unreal.TextureAddress.TA_WRAP
+    tex.set_editor_property("address_x", address)
+    tex.set_editor_property("address_y", address)
+    if not unreal.EditorAssetLibrary.save_loaded_asset(tex):
+        fail("could not save glow " + stem)
+    got = tex.get_editor_property("address_x")
+    if got != address:
+        fail(stem + " address is " + str(got))
+    cache[uri] = tex
+    return tex
+
+
+def set_glow_scalars(iface, extras):
+    values = {
+        "Wave": extra_float(extras, "wave", 0.0),
+        "WaveBase": extra_float(extras, "waveBase", 0.0),
+        "WaveAmp": extra_float(extras, "waveAmp", 0.0),
+        "WavePhase": extra_float(extras, "wavePhase", 0.0),
+        "WaveFreq": extra_float(extras, "waveFreq", 0.0),
+        "ScrollS": extra_float(extras, "scrollS", 0.0),
+        "ScrollT": extra_float(extras, "scrollT", 0.0),
+        "ScaleS": extra_float(extras, "scaleS", 1.0),
+        "ScaleT": extra_float(extras, "scaleT", 1.0),
+        "Stretch": extra_float(extras, "stretch", 0.0),
+        "StretchBase": extra_float(extras, "stretchBase", 0.0),
+        "StretchAmp": extra_float(extras, "stretchAmp", 0.0),
+        "StretchPhase": extra_float(extras, "stretchPhase", 0.0),
+        "StretchFreq": extra_float(extras, "stretchFreq", 0.0),
+        "GlowAmount": 1.0,
+    }
+    for name, value in values.items():
+        if not unreal.MaterialEditingLibrary.set_material_instance_scalar_parameter_value(iface, name, value):
+            fail(iface.get_name() + " rejected " + name)
+    amount = iface.get_scalar_parameter_value("GlowAmount")
+    if abs(float(amount) - 1.0) > 0.001:
+        fail(iface.get_name() + " GlowAmount is " + str(amount))
+
+
 def albedo_texture(mat):
     try:
         values = mat.get_editor_property("texture_parameter_values")
@@ -114,19 +197,28 @@ def find_lightmap_texture(dest):
     return found
 
 
-def apply_lightmaps(mesh, gltf_mesh, doc, parent, light_tex):
-    # Opaque walls sample the atlas. Blends, additives, and the sky keep the
-    # glTF material. Dress still matches the slot name, and Albedo is the
-    # texture it hands to lava and the other replacements.
+def apply_lightmaps(mesh, gltf_mesh, doc, parent, light_tex, glow_mat, glow_stats):
+    # Opaque walls sample the atlas. A lightmap-plus-pulse slot uses M_Q3Glow
+    # so the last additive map keeps moving. Blends and the sky keep the glTF
+    # material. Dress still matches the slot name, and Albedo is the texture
+    # it hands to lava, the conduit, and the other replacements.
     if light_tex is None:
         return 0
     slots = mesh.get_editor_property("static_materials")
     wired = 0
+    cache = glow_stats["cache"]
     for index, prim in enumerate(gltf_mesh.get("primitives", [])):
+        material = doc["materials"][prim["material"]]
+        extras = material.get("extras") or {}
+        glow_uri = extras.get("glow") or ""
         if "TEXCOORD_1" not in prim.get("attributes", {}):
+            if glow_uri:
+                fail(mesh.get_name() + " slot " + str(index) + " glow has no lightmap uv")
             continue
-        want = quake_blend_name(doc["materials"][prim["material"]])
+        want = quake_blend_name(material)
         if want != "opaque":
+            if glow_uri:
+                fail(mesh.get_name() + " slot " + str(index) + " glow is see-through")
             continue
         iface = slots[index].get_editor_property("material_interface")
         if iface is None:
@@ -134,20 +226,32 @@ def apply_lightmaps(mesh, gltf_mesh, doc, parent, light_tex):
         albedo = albedo_texture(iface)
         if albedo is None:
             fail(mesh.get_name() + " slot " + str(index) + " has no albedo")
-        unreal.MaterialEditingLibrary.set_material_instance_parent(iface, parent)
+        use = parent
+        if glow_uri:
+            if glow_mat is None:
+                fail(mesh.get_name() + " slot " + str(index) + " has a glow and no glow parent")
+            use = glow_mat
+        unreal.MaterialEditingLibrary.set_material_instance_parent(iface, use)
         if not unreal.MaterialEditingLibrary.set_material_instance_texture_parameter_value(iface, "Albedo", albedo):
             fail(mesh.get_name() + " slot " + str(index) + " rejected Albedo")
         if not unreal.MaterialEditingLibrary.set_material_instance_texture_parameter_value(iface, "Lightmap", light_tex):
             fail(mesh.get_name() + " slot " + str(index) + " rejected Lightmap")
-        if not unreal.MaterialEditingLibrary.set_material_instance_scalar_parameter_value(iface, "LightScale", 2.0):
+        if not unreal.MaterialEditingLibrary.set_material_instance_scalar_parameter_value(iface, "LightScale", 4.0):
             fail(mesh.get_name() + " slot " + str(index) + " rejected LightScale")
+        if glow_uri:
+            clamp = int(extra_float(extras, "glowClamp", 0.0)) != 0
+            glow_tex = load_glow_texture(glow_uri, clamp, cache)
+            if not unreal.MaterialEditingLibrary.set_material_instance_texture_parameter_value(iface, "Glow", glow_tex):
+                fail(mesh.get_name() + " slot " + str(index) + " rejected Glow")
+            set_glow_scalars(iface, extras)
+            glow_stats["n"] += 1
         overrides = iface.get_editor_property("base_property_overrides")
         overrides.set_editor_property("override_blend_mode", True)
         overrides.set_editor_property("blend_mode", unreal.BlendMode.BLEND_OPAQUE)
         iface.set_editor_property("base_property_overrides", overrides)
         unreal.MaterialEditingLibrary.update_material_instance(iface)
         scale = iface.get_scalar_parameter_value("LightScale")
-        if abs(float(scale) - 2.0) > 0.001:
+        if abs(float(scale) - 4.0) > 0.001:
             fail(mesh.get_name() + " slot " + str(index) + " LightScale is " + str(scale))
         if not unreal.EditorAssetLibrary.save_loaded_asset(iface):
             fail("could not save lightmap on " + mesh.get_name())
@@ -805,6 +909,9 @@ def main():
     light_parent = lightmap_parent() if light_tex is not None else None
     report = []
     light_slots = 0
+    glow_stats = {"n": 0, "cache": {}}
+    wants_glow = any((material.get("extras") or {}).get("glow") for material in doc.get("materials", []))
+    glow_mat = glow_parent() if wants_glow else None
     for name in sorted(expected):
         mesh = found[name]
         blend = name.endswith("_blend") or name == "sky"
@@ -820,7 +927,7 @@ def main():
         if len(slots) != prims[name]:
             fail(name + " materials " + str(len(slots)) + " primitives " + str(prims[name]))
         blend_counts = apply_quake_blend(mesh, gltf_by_name[name], doc)
-        light_slots += apply_lightmaps(mesh, gltf_by_name[name], doc, light_parent, light_tex)
+        light_slots += apply_lightmaps(mesh, gltf_by_name[name], doc, light_parent, light_tex, glow_mat, glow_stats)
         # Enabling Nanite replaces LOD 0 with a few-thousand-triangle fallback.
         # That fallback is what the picture draws, and it pulls the compiled
         # statues apart. Leave Nanite off so LOD 0 stays the full BSP mesh.
@@ -842,9 +949,13 @@ def main():
             blend_counts["translucent"], blend_counts["additive"], blend_counts["sky"]))
     report.append("albedo images {0} materials {1}".format(texture_count, sum(prims.values())))
     if light_tex is not None:
-        report.append("lightmap {0} slots {1} scale 2".format(light_tex.get_name(), light_slots))
+        report.append("lightmap {0} slots {1} scale 4".format(light_tex.get_name(), light_slots))
         if light_slots < 1:
             fail("lightmap texture imported and no opaque slot uses it")
+    if wants_glow:
+        report.append("glow slots {0}".format(glow_stats["n"]))
+        if glow_stats["n"] < 1:
+            fail("glTF names a glow and no slot uses it")
     if os.environ.get("IOQ3_PORTER_MESH_ONLY") == "1":
         report.append("mesh only, picture level left in place")
         write_report(gltf, stem, report)
