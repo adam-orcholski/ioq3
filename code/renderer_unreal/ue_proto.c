@@ -284,7 +284,8 @@ unsigned char *UE_PackFrame( const ueFrame_t *frame, int *outLen ) {
 	payloadLen += 2;
 	payloadLen += frame->numLights * ( 3 + 1 + 3 ) * 4;
 	payloadLen += 2;
-	payloadLen += frame->numFx * 40;
+	/* kind, shader, rgba, radius, rotation, origin, end, anim. */
+	payloadLen += frame->numFx * 44;
 
 	p = UE_Alloc( payloadLen );
 	if ( !p ) {
@@ -384,6 +385,8 @@ unsigned char *UE_PackFrame( const ueFrame_t *frame, int *outLen ) {
 			UE_PutF32( w, fx->end[k] );
 			w += 4;
 		}
+		UE_PutF32( w, fx->anim );
+		w += 4;
 	}
 	return UE_Finish( p, payloadLen, outLen );
 }

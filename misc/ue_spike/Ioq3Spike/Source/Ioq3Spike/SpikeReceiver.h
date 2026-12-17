@@ -193,6 +193,8 @@ private:
 		FVector End = FVector::ZeroVector;
 		float Radius = 0.f;
 		float Rotation = 0.f;
+		/* 0 shows the image whole. 1 or more is an additive animMap row. */
+		float Anim = 0.f;
 		FLinearColor Color = FLinearColor::White;
 	};
 
@@ -218,6 +220,8 @@ private:
 	void ShowShell(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, const FSpikeEnt& Ent, int32& CacheFrame, int32& CacheOld, float& CacheLerp, bool& bPushed, bool bView);
 	/* One-frame hit models send 1000+row in Frame and the row count in OldFrame. */
 	void ShowAnimCrossfade(UProceduralMeshComponent* Comp, const FSpikeMesh& Mesh, const FSpikeEnt& Ent);
+	/* Additive sprite animMap. Anim is 1+row plus the blend toward the next row. */
+	UMaterialInterface* SpriteAddFrame(UProceduralMeshComponent* Comp, const FSpikeFx& One);
 	void RememberAtlas(int32 Handle, int32 W, int32 H, const uint8* Rgba);
 	void ApplyFrame();
 	void DressPorter(ULevel* Level);
@@ -226,6 +230,8 @@ private:
 	void ApplyFx();
 	UMaterialInterface* AddMaterialFor(int32 Handle);
 	UMaterialInterface* FxMaterialFor(int32 Handle, bool bBlend);
+	/* Smoke is src-alpha. The shared blend material also darkens by vertex alpha. */
+	UMaterialInterface* SmokeMaterialFor(int32 Handle);
 	UMaterialInterface* MarkMaterialFor(int32 Handle, bool bEnergy);
 	void ReadPictureMode();
 	void ApplyRemakeRendering();
@@ -288,6 +294,7 @@ private:
 	TArray<TObjectPtr<UMaterialInterface>> ShellByImage;
 	TArray<TObjectPtr<UMaterialInterface>> FxAddByImage;
 	TArray<TObjectPtr<UMaterialInterface>> FxBlendByImage;
+	TArray<TObjectPtr<UMaterialInterface>> SmokeByImage;
 	TArray<TObjectPtr<UMaterialInterface>> MarkByImage;
 
 	UPROPERTY()
@@ -355,7 +362,7 @@ private:
 	UPROPERTY()
 	TArray<TObjectPtr<UTexture2D>> Images;
 
-	/* Square animMap rows, kept so a rail ring can crossfade without a new packet. */
+	/* Square animMap rows, kept so a rail ring or a rocket blast can crossfade. */
 	TArray<TArray<uint8>> ImagePixels;
 	TArray<int32> ImagePixelsW;
 	TArray<int32> ImagePixelsH;

@@ -167,6 +167,10 @@ typedef struct ueFx_s {
 	float		rotation;
 	float		origin[3];
 	float		end[3];
+	/* 0 shows the image whole. 1 or more is an additive animMap:
+	   frame = (int)anim - 1, and the fraction blends toward the next row.
+	   The row past the last is black. */
+	float		anim;
 } ueFx_t;
 
 typedef struct ueFrame_s {

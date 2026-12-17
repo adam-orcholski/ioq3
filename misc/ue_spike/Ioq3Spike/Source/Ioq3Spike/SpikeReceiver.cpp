@@ -158,6 +158,46 @@ namespace
 		return Tex;
 	}
 
+	/* Quake adds this JPEG in a gamma framebuffer. The picture adds linear
+	   light. Decode gamma, then scale, so the soft star stays a star. A hard
+	   power cuts the glow into the mesh's corners and bloom turns the core
+	   into a ball. */
+	void BakeQuakeAdd(TArray<uint8>& Rgba, int32 W, int32 H, float Exponent, float Scale)
+	{
+		if (W < 1 || H < 1)
+		{
+			return;
+		}
+		for (int32 i = 0; i < W * H; i++)
+		{
+			const int32 O = i * 4;
+			for (int32 c = 0; c < 3; c++)
+			{
+				const float S = (float)Rgba[O + c] / 255.f;
+				const float Linear = FMath::Pow(S, Exponent) * Scale;
+				Rgba[O + c] = (uint8)FMath::Clamp(FMath::RoundToInt(Linear * 255.f), 0, 255);
+			}
+		}
+	}
+
+	void CameraBillboard(const FVector& Forward, float RollDeg, FVector& Right, FVector& Up)
+	{
+		FVector Face = Forward.GetSafeNormal();
+		if (Face.IsNearlyZero())
+		{
+			Face = FVector::ForwardVector;
+		}
+		const FVector Ref = FMath::Abs(Face.Z) < 0.99f ? FVector::UpVector : FVector::ForwardVector;
+		Right = FVector::CrossProduct(Ref, Face).GetSafeNormal();
+		Up = FVector::CrossProduct(Face, Right).GetSafeNormal();
+		const float Rad = FMath::DegreesToRadians(RollDeg);
+		const float C = FMath::Cos(Rad);
+		const float S = FMath::Sin(Rad);
+		const FVector RolledRight = Right * C + Up * S;
+		const FVector RolledUp = Up * C - Right * S;
+		Right = RolledRight;
+		Up = RolledUp;
+	}
 
 	bool IsSparkModel(const FString& Name)
 	{
@@ -453,6 +493,23 @@ void ASpikeReceiver::BeginPlay()
 		Camera->PostProcessSettings.AutoExposureBias = 0.f;
 		Camera->PostProcessSettings.bOverride_AutoExposureApplyPhysicalCameraExposure = true;
 		Camera->PostProcessSettings.AutoExposureApplyPhysicalCameraExposure = false;
+		/* Quake does not bloom. A low threshold turns the rocket star into a ball
+		   and stacks the smoke into a glowing cloud. Only the clipped core blooms. */
+		Camera->PostProcessSettings.bOverride_BloomIntensity = true;
+		Camera->PostProcessSettings.BloomIntensity = 0.35f;
+		Camera->PostProcessSettings.bOverride_BloomThreshold = true;
+		Camera->PostProcessSettings.BloomThreshold = 1.f;
+		Camera->PostProcessSettings.bOverride_MotionBlurAmount = true;
+		Camera->PostProcessSettings.MotionBlurAmount = 0.f;
+	}
+	/* Temporal AA ghosts a spinning flame and a stack of puffs. FXAA does not. */
+	if (IConsoleVariable* Aa = IConsoleManager::Get().FindConsoleVariable(TEXT("r.AntiAliasingMethod")))
+	{
+		Aa->Set(1, ECVF_SetByCode);
+	}
+	if (IConsoleVariable* Blur = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MotionBlurQuality")))
+	{
+		Blur->Set(0, ECVF_SetByCode);
 	}
 
 	/* Emissive keeps the hall colors readable with auto exposure off. The lit
@@ -621,6 +678,30 @@ UMaterialInterface* ASpikeReceiver::AddMaterialFor(int32 Handle)
 	UMaterialInstanceDynamic* Material = SpikeTex(this, TEXT("/Game/Spike/M_AddLinear.M_AddLinear"), Images[Handle]);
 	ModelMaterials.Add(Material);
 	AddByImage[Handle] = Material;
+	return Material;
+}
+
+UMaterialInterface* ASpikeReceiver::SmokeMaterialFor(int32 Handle)
+{
+	if (!Images.IsValidIndex(Handle) || !Images[Handle])
+	{
+		return nullptr;
+	}
+	if (SmokeByImage.Num() <= Handle)
+	{
+		SmokeByImage.SetNum(Handle + 1);
+	}
+	if (SmokeByImage[Handle])
+	{
+		return SmokeByImage[Handle];
+	}
+	UMaterialInstanceDynamic* Material = SpikeTex(this, TEXT("/Game/Spike/M_SmokePuff.M_SmokePuff"), Images[Handle]);
+	if (!Material)
+	{
+		return nullptr;
+	}
+	ModelMaterials.Add(Material);
+	SmokeByImage[Handle] = Material;
 	return Material;
 }
 
@@ -797,12 +878,33 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 	{
 		if (Part.TexW > 0 && Part.TexH > 0 && Part.Rgba.Num() == Part.TexW * Part.TexH * 4)
 		{
-			UTexture2D* Tex = MakeModelTexture(this, Part.TexW, Part.TexH, Part.Rgba.GetData());
+			/* The rocket star and the flare are gamma JPEGs on the stock mesh. */
+			const bool bRocketFlame = Mesh.Name.Contains(TEXT("models/ammo/rocket/rocket"))
+				&& Part.bAdditive && !Part.bUnlit && !Part.bAlpha;
+			UTexture2D* Tex = nullptr;
+			if (bRocketFlame)
+			{
+				TArray<uint8> Flame = Part.Rgba;
+				/* 2.2 keeps the orange rays. 0.45 keeps two additive sides
+				   under the bloom threshold, so the close flame stays a star. */
+				BakeQuakeAdd(Flame, Part.TexW, Part.TexH, 2.2f, 0.45f);
+				Tex = MakeRgbaTexture(this, Part.TexW, Part.TexH, Flame.GetData());
+				if (Tex)
+				{
+					Tex->AddressX = TA_Wrap;
+					Tex->AddressY = TA_Wrap;
+					Tex->UpdateResource();
+				}
+			}
+			else
+			{
+				Tex = MakeModelTexture(this, Part.TexW, Part.TexH, Part.Rgba.GetData());
+			}
 			if (Tex)
 			{
 				ModelTextures.Add(Tex);
-				/* Weapon flames keep the hot-core clip. A pickup stage is full
-				   bright, and an environment stage ignores the MD3 uv. */
+				/* Other weapon flames keep the hot-core clip. A pickup stage is
+				   full bright, and an environment stage ignores the MD3 uv. */
 				const TCHAR* Path = TEXT("/Game/Spike/M_Skin.M_Skin");
 				if (Part.bAlpha)
 				{
@@ -818,12 +920,19 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 				}
 				else if (Part.bAdditive)
 				{
-					Path = TEXT("/Game/Spike/M_AddFlame.M_AddFlame");
+					Path = bRocketFlame
+						? TEXT("/Game/Spike/M_AddLinear.M_AddLinear")
+						: TEXT("/Game/Spike/M_AddFlame.M_AddFlame");
 				}
 				UMaterialInstanceDynamic* Mat = SpikeTex(this, Path, Tex);
 				if (Part.bUnlit)
 				{
 					SetPickup(Mat, Part.bEnv, Part.ScrollS, Part.ScrollT, Part.Rotate, Part.UvScale);
+					/* teleportEffect is tcMod scale 1 4. The packed scale is one number. */
+					if (Mesh.Name.Contains(TEXT("misc/telep")))
+					{
+						Mat->SetScalarParameterValue(TEXT("ScaleT"), 4.f);
+					}
 				}
 				if (!Mat)
 				{
@@ -1157,6 +1266,80 @@ void ASpikeReceiver::ShowAnimCrossfade(UProceduralMeshComponent* Comp, const FSp
 	}
 }
 
+UMaterialInterface* ASpikeReceiver::SpriteAddFrame(UProceduralMeshComponent* Comp, const FSpikeFx& One)
+{
+	if (!Comp || One.Image < 1 || !ImagePixels.IsValidIndex(One.Image))
+	{
+		return nullptr;
+	}
+	const int32 W = ImagePixelsW[One.Image];
+	const int32 H = ImagePixelsH[One.Image];
+	const TArray<uint8>& Src = ImagePixels[One.Image];
+	if (W < 1 || H < W || H % W != 0 || Src.Num() != W * H * 4)
+	{
+		return nullptr;
+	}
+	const int32 Count = H / W;
+	if (Count < 2 || Count > 8)
+	{
+		return nullptr;
+	}
+	const int32 Packed = (int32)One.Anim;
+	int32 Index = Packed - 1;
+	if (Index < 0)
+	{
+		Index = 0;
+	}
+	if (Index >= Count)
+	{
+		Index = Count - 1;
+	}
+	const float Frac = FMath::Clamp(One.Anim - (float)Packed, 0.f, 0.999f);
+	const int32 Key = Index * 32 + (int32)(Frac * 31.f);
+	FAnimCache& Cache = AnimCache.FindOrAdd(Comp);
+	if (Cache.Key != Key || !Cache.Tex)
+	{
+		TArray<uint8> Out;
+		Out.SetNumZeroed(W * W * 4);
+		const int32 FrameBytes = W * W * 4;
+		const uint8* A = Src.GetData() + Index * FrameBytes;
+		const uint8* B = (Index + 1 < Count) ? Src.GetData() + (Index + 1) * FrameBytes : nullptr;
+		const float Keep = 1.f - Frac;
+		for (int32 i = 0; i < W * W; i++)
+		{
+			const int32 O = i * 4;
+			Out[O + 0] = (uint8)FMath::Clamp(A[O + 0] * Keep + (B ? B[O + 0] * Frac : 0.f), 0.f, 255.f);
+			Out[O + 1] = (uint8)FMath::Clamp(A[O + 1] * Keep + (B ? B[O + 1] * Frac : 0.f), 0.f, 255.f);
+			Out[O + 2] = (uint8)FMath::Clamp(A[O + 2] * Keep + (B ? B[O + 2] * Frac : 0.f), 0.f, 255.f);
+			Out[O + 3] = 255;
+		}
+		/* The blast JPEG is gamma. Decode it so the orange stays orange. */
+		BakeQuakeAdd(Out, W, W, 2.2f, 1.f);
+		if (!Cache.Tex)
+		{
+			Cache.Tex = MakeRgbaTexture(this, W, W, Out.GetData());
+			if (Cache.Tex)
+			{
+				ModelTextures.Add(Cache.Tex);
+			}
+		}
+		else
+		{
+			UpdateRgbaTexture(Cache.Tex, W, W, Out.GetData());
+		}
+		if (Cache.Tex && !Cache.Mat)
+		{
+			Cache.Mat = SpikeTex(this, TEXT("/Game/Spike/M_FxTexAdd.M_FxTexAdd"), Cache.Tex);
+			if (Cache.Mat)
+			{
+				ModelMaterials.Add(Cache.Mat);
+			}
+		}
+		Cache.Key = Key;
+	}
+	return Cache.Mat;
+}
+
 void ASpikeReceiver::PlaceWorldCopy(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, const FSpikeEnt& Ent, int32& CacheFrame, int32& CacheOld, float& CacheLerp)
 {
 	if (!Comp)
@@ -1165,7 +1348,9 @@ void ASpikeReceiver::PlaceWorldCopy(FSpikeMesh& Mesh, UProceduralMeshComponent* 
 	}
 	/* The view gun stays shadowless. A rocket's flame card is a huge disc,
 	   so a mesh with an additive part does not cast. The first-person body
-	   is hidden and still casts, or the player has no shadow. */
+	   is hidden and still casts, or the player has no shadow.
+	   The hide does not depend on the shadow. The shotgun laser is additive,
+	   and the world gun was left in the eye view, swinging with the legs. */
 	bool bCast = !IsSparkModel(Mesh.Name) && !Mesh.Name.Contains(TEXT("powerups/"));
 	if (bCast)
 	{
@@ -1178,11 +1363,25 @@ void ASpikeReceiver::PlaceWorldCopy(FSpikeMesh& Mesh, UProceduralMeshComponent* 
 			}
 		}
 	}
-	const bool bShadowOnly = bCast && (Ent.RenderFx & RfThirdPerson) != 0;
-	Comp->SetCastHiddenShadow(bShadowOnly);
+	const bool bThirdPerson = (Ent.RenderFx & RfThirdPerson) != 0;
+	Comp->SetCastHiddenShadow(bCast && bThirdPerson);
 	Comp->SetCastShadow(bCast);
-	Comp->SetVisibility(!bShadowOnly);
+	Comp->SetVisibility(!bThirdPerson);
 	Comp->SetWorldTransform(FTransform(EntityMatrix(Ent)));
+	/* Spawn column. backlerp is the entity fade, not a pose blend. */
+	if (Mesh.Name.Contains(TEXT("misc/telep")))
+	{
+		const float Fade = FMath::Clamp(Ent.Backlerp, 0.f, 1.f);
+		const FLinearColor Tint(Fade, Fade, Fade, 1.f);
+		const int32 Sections = Comp->GetNumMaterials();
+		for (int32 Section = 0; Section < Sections; Section++)
+		{
+			if (UMaterialInstanceDynamic* Mid = Cast<UMaterialInstanceDynamic>(Comp->GetMaterial(Section)))
+			{
+				Mid->SetVectorParameterValue(TEXT("Tint"), Tint);
+			}
+		}
+	}
 	if (Mesh.Name.Contains(TEXT("players/")))
 	{
 		int32 Section = 0;
@@ -1929,7 +2128,7 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 	if (Ok && P + 2 <= End)
 	{
 		const uint16 NumFx = ReadU16(P, End, Ok);
-		if (Ok && NumFx <= 160 && P + (int64)NumFx * 40 <= End)
+		if (Ok && NumFx <= 160 && P + (int64)NumFx * 44 <= End)
 		{
 			NextFx.Reserve(NumFx);
 			for (uint16 i = 0; i < NumFx; i++)
@@ -1948,6 +2147,7 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 				const float Ex = ReadF32(P, End, Ok);
 				const float Ey = ReadF32(P, End, Ok);
 				const float Ez = ReadF32(P, End, Ok);
+				const float Anim = ReadF32(P, End, Ok);
 				if (!Ok || Kind < FxRail || Kind > FxMark)
 				{
 					continue;
@@ -1959,6 +2159,7 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 				One.End = ConvertPoint(Ex, Ey, Ez, Scale);
 				One.Radius = FxRadius((int32)Kind, Radius) * Scale;
 				One.Rotation = Rotation;
+				One.Anim = Anim;
 				if (One.Image > 0 && (int32)R + (int32)G + (int32)B == 0)
 				{
 					const float Alpha = A > 0 ? A / 255.f : 1.f;
@@ -2097,12 +2298,6 @@ void ASpikeReceiver::ApplyFx()
 				Slot.Decal->SetDecalColor(One.Color);
 			}
 			Slot.Decal->SetVisibility(MarkMat != nullptr);
-			static bool bLoggedMark = false;
-			if (!bLoggedMark)
-			{
-				bLoggedMark = true;
-				UE_LOG(LogTemp, Display, TEXT("ioq3 spike: mark decal r %.1f energy %d"), One.Radius, bEnergy ? 1 : 0);
-			}
 			continue;
 		}
 		if (Slot.Decal)
@@ -2115,6 +2310,7 @@ void ASpikeReceiver::ApplyFx()
 		TArray<FVector2D> UVs;
 		TArray<FLinearColor> Colors;
 		TArray<FProcMeshTangent> Tangents;
+		UMaterialInterface* AnimMat = nullptr;
 		const bool bBeam = FxIsBeam(One.Kind) && FVector::DistSquared(One.Origin, One.End) > 16.f;
 		if (bBeam)
 		{
@@ -2151,33 +2347,72 @@ void ASpikeReceiver::ApplyFx()
 				AddTube(Verts, Indices, Colors, UVs, One.Origin, One.End, One.Radius, One.Color);
 			}
 			Slot.Mesh->SetWorldTransform(FTransform::Identity);
+			Slot.Mesh->SetTranslucentSortPriority(0);
 		}
 		else
 		{
 			const float R = FMath::Max(One.Radius, 1.f);
-			Verts.Add(FVector(0.f, -R, -R));
-			Verts.Add(FVector(0.f, R, -R));
-			Verts.Add(FVector(0.f, R, R));
-			Verts.Add(FVector(0.f, -R, R));
-			Indices.Append({ 0, 1, 2, 0, 2, 3 });
-			Colors.Init(One.Color, 4);
+			FLinearColor SpriteColor = One.Color;
+			if (One.Anim >= 1.f)
+			{
+				AnimMat = SpriteAddFrame(Slot.Mesh, One);
+				if (AnimMat)
+				{
+					/* The crossfade is the fade. The sprite alpha is ignored by GL_ONE. */
+					SpriteColor.A = 1.f;
+				}
+			}
+			Colors.Init(SpriteColor, 4);
 			UVs.Add(FVector2D(0.f, 1.f));
 			UVs.Add(FVector2D(1.f, 1.f));
 			UVs.Add(FVector2D(1.f, 0.f));
 			UVs.Add(FVector2D(0.f, 0.f));
-			FRotator Face = FRotationMatrix::MakeFromX(CamForward).Rotator();
-			Face.Roll += One.Rotation;
-			Slot.Mesh->SetWorldLocation(One.Origin);
-			Slot.Mesh->SetWorldRotation(Face);
-			Slot.Mesh->SetWorldScale3D(FVector::OneVector);
+			/* Smoke hangs in place. An Euler billboard flips as the view
+			   crosses vertical, so the puff pops. Build it in world space. */
+			if (One.Kind == FxSmoke)
+			{
+				FVector Right = FVector::RightVector;
+				FVector Up = FVector::UpVector;
+				CameraBillboard(CamForward, One.Rotation, Right, Up);
+				Verts.Add(One.Origin - Right * R - Up * R);
+				Verts.Add(One.Origin + Right * R - Up * R);
+				Verts.Add(One.Origin + Right * R + Up * R);
+				Verts.Add(One.Origin - Right * R + Up * R);
+				Slot.Mesh->SetWorldTransform(FTransform::Identity);
+				/* Stable order. Distance sort pops when puffs overlap. */
+				Slot.Mesh->SetTranslucentSortPriority(-2000 + i);
+			}
+			else
+			{
+				Verts.Add(FVector(0.f, -R, -R));
+				Verts.Add(FVector(0.f, R, -R));
+				Verts.Add(FVector(0.f, R, R));
+				Verts.Add(FVector(0.f, -R, R));
+				FRotator Face = FRotationMatrix::MakeFromX(CamForward).Rotator();
+				Face.Roll += One.Rotation;
+				Slot.Mesh->SetWorldLocation(One.Origin);
+				Slot.Mesh->SetWorldRotation(Face);
+				Slot.Mesh->SetWorldScale3D(FVector::OneVector);
+				Slot.Mesh->SetTranslucentSortPriority(0);
+			}
+			Indices.Append({ 0, 1, 2, 0, 2, 3 });
 		}
 		Normals.Init(FVector::UpVector, Verts.Num());
 		if (UVs.Num() != Verts.Num())
 		{
 			UVs.Init(FVector2D(0.f, 0.f), Verts.Num());
 		}
-		const bool bBlend = One.Kind == FxSmoke || One.Kind == FxBlood || One.Kind == FxShell;
-		UMaterialInterface* FxMat = One.Image > 0 ? FxMaterialFor(One.Image, bBlend) : nullptr;
+		const bool bSmoke = One.Kind == FxSmoke;
+		const bool bBlend = bSmoke || One.Kind == FxBlood || One.Kind == FxShell;
+		UMaterialInterface* FxMat = AnimMat;
+		if (!FxMat && bSmoke)
+		{
+			FxMat = SmokeMaterialFor(One.Image);
+		}
+		if (!FxMat && One.Image > 0)
+		{
+			FxMat = FxMaterialFor(One.Image, bBlend);
+		}
 		if (!FxMat)
 		{
 			FxMat = bBlend ? FxBlendMaterial.Get() : FxAddMaterial.Get();
@@ -3774,7 +4009,9 @@ void ASpikeReceiver::InstallWatches()
 	AddWatch(EKeys::Tab, '\t', 0);
 	AddWatch(EKeys::Enter, '\r', '\r');
 	AddWatch(EKeys::Escape, 27, 0);
-	AddWatch(EKeys::BackSpace, 127, 0);
+	/* Field_KeyDownEvent ignores K_BACKSPACE. SDL also queues char 8 (ctrl-h),
+	   which is what Field_CharEvent deletes. */
+	AddWatch(EKeys::BackSpace, 127, 8);
 	AddWatch(EKeys::CapsLock, QK_CAPSLOCK, 0);
 	AddWatch(EKeys::Pause, QK_PAUSE, 0);
 	AddWatch(EKeys::ScrollLock, QK_SCROLLOCK, 0);

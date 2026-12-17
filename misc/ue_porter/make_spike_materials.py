@@ -257,7 +257,111 @@ def make_q3_vertex_lit():
     emit = expr(mat, unreal.MaterialExpressionMultiply, -80, 40)
     link(tint, "", emit, "A")
     link(scale, "", emit, "B")
-    plug(dbuffer_tint(mat, emit, 160, 40), "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    # A fullbright portal is vertex-lit and still has an additive pulse.
+    # GlowAmount stays 0, so a surface with no pulse is unchanged.
+    time = expr(mat, unreal.MaterialExpressionTime, -1180, 700)
+    uv = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1180, 840)
+    stretch = scalar_param(mat, "Stretch", 0.0, -1180, 1000)
+    stretch_base = scalar_param(mat, "StretchBase", 0.0, -1180, 1120)
+    stretch_amp = scalar_param(mat, "StretchAmp", 0.0, -1180, 1240)
+    stretch_phase = scalar_param(mat, "StretchPhase", 0.0, -1180, 1360)
+    stretch_freq = scalar_param(mat, "StretchFreq", 0.0, -1180, 1480)
+    scale_s = scalar_param(mat, "ScaleS", 1.0, -980, 1000)
+    scale_t = scalar_param(mat, "ScaleT", 1.0, -980, 1120)
+    scroll_s = scalar_param(mat, "ScrollS", 0.0, -980, 1240)
+    scroll_t = scalar_param(mat, "ScrollT", 0.0, -980, 1360)
+    moved = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+        "float2 uv = UV;\n"
+        "if (Stretch > 0.5) {\n"
+        "    float turns = frac(StretchPhase + Time * StretchFreq);\n"
+        "    float s = 0.0;\n"
+        "    if (Stretch < 1.5) s = sin(turns * 6.28318530718);\n"
+        "    else if (Stretch < 2.5) s = (turns < 0.5) ? 1.0 : -1.0;\n"
+        "    else if (Stretch < 3.5) {\n"
+        "        if (turns < 0.25) s = turns / 0.25;\n"
+        "        else if (turns < 0.5) s = 1.0 - (turns - 0.25) / 0.25;\n"
+        "        else if (turns < 0.75) s = -(turns - 0.5) / 0.25;\n"
+        "        else s = -1.0 + (turns - 0.75) / 0.25;\n"
+        "    } else if (Stretch < 4.5) s = turns;\n"
+        "    else if (Stretch < 5.5) s = 1.0 - turns;\n"
+        "    float w = StretchBase + s * StretchAmp;\n"
+        "    if (abs(w) < 0.001) w = (w < 0.0) ? -0.001 : 0.001;\n"
+        "    float p = 1.0 / w;\n"
+        "    uv = (uv - 0.5) * p + 0.5;\n"
+        "}\n"
+        "uv *= float2(ScaleS, ScaleT);\n"
+        "uv += float2(frac(ScrollS * Time), frac(ScrollT * Time));\n"
+        "return uv;\n",
+        ("UV", "Time", "Stretch", "StretchBase", "StretchAmp", "StretchPhase", "StretchFreq", "ScaleS", "ScaleT", "ScrollS", "ScrollT"),
+        -620,
+        860,
+    )
+    link(uv, "", moved, "UV")
+    link(time, "", moved, "Time")
+    link(stretch, "", moved, "Stretch")
+    link(stretch_base, "", moved, "StretchBase")
+    link(stretch_amp, "", moved, "StretchAmp")
+    link(stretch_phase, "", moved, "StretchPhase")
+    link(stretch_freq, "", moved, "StretchFreq")
+    link(scale_s, "", moved, "ScaleS")
+    link(scale_t, "", moved, "ScaleT")
+    link(scroll_s, "", moved, "ScrollS")
+    link(scroll_t, "", moved, "ScrollT")
+    glow = expr(mat, unreal.MaterialExpressionTextureSampleParameter2D, -280, 780)
+    glow.set_editor_property("parameter_name", "Glow")
+    glow.set_editor_property("texture", white_texture())
+    link(moved, "", glow, "Coordinates")
+    wave = scalar_param(mat, "Wave", 0.0, -280, 1060)
+    wave_base = scalar_param(mat, "WaveBase", 0.0, -280, 1180)
+    wave_amp = scalar_param(mat, "WaveAmp", 0.0, -280, 1300)
+    wave_phase = scalar_param(mat, "WavePhase", 0.0, -280, 1420)
+    wave_freq = scalar_param(mat, "WaveFreq", 0.0, -280, 1540)
+    level = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+        "if (Wave < 0.5) return 1.0;\n"
+        "float turns = frac(WavePhase + Time * WaveFreq);\n"
+        "float s = 0.0;\n"
+        "if (Wave < 1.5) s = sin(turns * 6.28318530718);\n"
+        "else if (Wave < 2.5) s = (turns < 0.5) ? 1.0 : -1.0;\n"
+        "else if (Wave < 3.5) {\n"
+        "    if (turns < 0.25) s = turns / 0.25;\n"
+        "    else if (turns < 0.5) s = 1.0 - (turns - 0.25) / 0.25;\n"
+        "    else if (turns < 0.75) s = -(turns - 0.5) / 0.25;\n"
+        "    else s = -1.0 + (turns - 0.75) / 0.25;\n"
+        "} else if (Wave < 4.5) s = turns;\n"
+        "else if (Wave < 5.5) s = 1.0 - turns;\n"
+        "else return 1.0;\n"
+        "return saturate((WaveBase + s * WaveAmp) * 0.5);\n",
+        ("Time", "Wave", "WaveBase", "WaveAmp", "WavePhase", "WaveFreq"),
+        40,
+        1060,
+    )
+    link(time, "", level, "Time")
+    link(wave, "", level, "Wave")
+    link(wave_base, "", level, "WaveBase")
+    link(wave_amp, "", level, "WaveAmp")
+    link(wave_phase, "", level, "WavePhase")
+    link(wave_freq, "", level, "WaveFreq")
+    glow_rgb = expr(mat, unreal.MaterialExpressionComponentMask, 40, 800)
+    glow_rgb.set_editor_property("r", True)
+    glow_rgb.set_editor_property("g", True)
+    glow_rgb.set_editor_property("b", True)
+    glow_rgb.set_editor_property("a", False)
+    link(glow, "", glow_rgb, "Input")
+    pulsed = expr(mat, unreal.MaterialExpressionMultiply, 260, 840)
+    link(glow_rgb, "", pulsed, "A")
+    link(level, "", pulsed, "B")
+    amount = scalar_param(mat, "GlowAmount", 0.0, 260, 1060)
+    pulse = expr(mat, unreal.MaterialExpressionMultiply, 480, 840)
+    link(pulsed, "", pulse, "A")
+    link(amount, "", pulse, "B")
+    summed = expr(mat, unreal.MaterialExpressionAdd, 700, 200)
+    link(emit, "", summed, "A")
+    link(pulse, "", summed, "B")
+    plug(dbuffer_tint(mat, summed, 900, 200), "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     plug(albedo_node, "", unreal.MaterialProperty.MP_BASE_COLOR)
     plug(const1(mat, 1.0, -80, 240), "", unreal.MaterialProperty.MP_ROUGHNESS)
     plug(const1(mat, 0.0, -80, 320), "", unreal.MaterialProperty.MP_SPECULAR)
@@ -1431,6 +1535,42 @@ def make_scroll(name, blend, speed_x, speed_y, disable_depth):
     finish(mat)
 
 
+def make_smoke_puff():
+    # smokepuff3's color is a grainy photo. In HDR that grain crawls like
+    # static, and a stack of puffs becomes a noisy bank. The soft shape is
+    # the alpha. The puff is a warm gray times the vertex color, decoded so
+    # it does not blow out to white. Opacity stays texture alpha times vertex
+    # alpha. Raising that coverage again made the trail disappear.
+    mat = new_material("M_SmokePuff")
+    set_surface(mat, unreal.BlendMode.BLEND_TRANSLUCENT, unreal.MaterialShadingModel.MSM_UNLIT, False)
+    tex = albedo(mat, True, -700, 0)
+    vert = expr(mat, unreal.MaterialExpressionVertexColor, -700, 220)
+    rgb = expr(mat, unreal.MaterialExpressionComponentMask, -460, 200)
+    rgb.set_editor_property("r", True)
+    rgb.set_editor_property("g", True)
+    rgb.set_editor_property("b", True)
+    rgb.set_editor_property("a", False)
+    link(vert, "", rgb, "Input")
+    gray = const3(mat, 0.78, 0.76, 0.73, -460, 0)
+    tint = expr(mat, unreal.MaterialExpressionMultiply, -240, 40)
+    link(gray, "", tint, "A")
+    link(rgb, "", tint, "B")
+    decoded = expr(mat, unreal.MaterialExpressionPower, -40, 0)
+    decoded.set_editor_property("const_exponent", 2.2)
+    link(tint, "", decoded, "Base")
+    plug(decoded, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    opacity = expr(mat, unreal.MaterialExpressionMultiply, -40, 240)
+    link(tex, "A", opacity, "A")
+    link(vert, "A", opacity, "B")
+    plug(opacity, "", unreal.MaterialProperty.MP_OPACITY)
+    finish(mat)
+
+
+def smoke_only():
+    make_smoke_puff()
+    print("IMPORT smoke puff")
+
+
 def make_fx_texture(name, blend):
     mat = new_material(name)
     set_surface(mat, blend, unreal.MaterialShadingModel.MSM_UNLIT, False)
@@ -1633,7 +1773,20 @@ def make_pickup(name, blend):
     set_surface(mat, blend, unreal.MaterialShadingModel.MSM_UNLIT, False)
     tex = albedo(mat, False, -520, 0)
     link(pickup_coords(mat), "", tex, "Coordinates")
-    plug(tex, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    # Default white. The spawn column sets Tint to the entity fade.
+    tint = expr(mat, unreal.MaterialExpressionVectorParameter, -520, 240)
+    tint.set_editor_property("parameter_name", "Tint")
+    tint.set_editor_property("default_value", unreal.LinearColor(1.0, 1.0, 1.0, 1.0))
+    prod = expr(mat, unreal.MaterialExpressionMultiply, -200, 80)
+    link(tex, "", prod, "A")
+    link(tint, "", prod, "B")
+    rgb = expr(mat, unreal.MaterialExpressionComponentMask, -20, 40)
+    rgb.set_editor_property("r", True)
+    rgb.set_editor_property("g", True)
+    rgb.set_editor_property("b", True)
+    rgb.set_editor_property("a", False)
+    link(prod, "", rgb, "Input")
+    plug(rgb, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     if blend == unreal.BlendMode.BLEND_TRANSLUCENT:
         plug(tex, "A", unreal.MaterialProperty.MP_OPACITY)
     finish(mat)

@@ -1090,8 +1090,10 @@ static int UE_ImageToken( const char *tok ) {
 		&& ( strchr( tok, '/' ) || strchr( tok, '.' ) );
 }
 
-/* railExplosion is an animMap crossfade. The ring shape is the texture
-   alpha, so the first frame alone is a solid card. Stack the frames. */
+/* railExplosion is a blend animMap. The ring shape is the texture alpha,
+   so the first frame alone is a solid card. rocketExplosion is an additive
+   animMap. Its fade is the rgbGen wave, so the first frame alone is a
+   frozen flash. Stack those frames. Other additive hits stay on frame 0. */
 static int UE_LoadBlendAnim( ueShader_t *shader ) {
 	const char *p;
 	const char *end;
@@ -1183,7 +1185,10 @@ static int UE_LoadBlendAnim( ueShader_t *shader ) {
 			}
 		}
 	}
-	if ( !matched || blend != 1 || count < 2 || speed <= 0.0f ) {
+	if ( !matched || count < 2 || speed <= 0.0f ) {
+		return 0;
+	}
+	if ( blend != 1 && Q_stricmp( shader->name, "rocketExplosion" ) ) {
 		return 0;
 	}
 	memset( pics, 0, sizeof( pics ) );
@@ -2093,7 +2098,11 @@ static int UE_ShaderIsAdditive( const char *shaderName ) {
 			continue;
 		}
 		depth = 1;
-		match = UE_SameShader( name, shaderName, stem );
+		/* The flash stores models/ammo/rocket/rockfls1.tga. The script name
+		   drops the extension. Stem match stays here so a weapon image does
+		   not pick up a different shader. */
+		match = UE_SameShader( name, shaderName, stem )
+			|| ( stem[0] && !Q_stricmp( name, stem ) );
 		while ( p < end && depth > 0 ) {
 			p = UE_Lex( p, end, tok, sizeof( tok ) );
 			if ( !tok[0] ) {
@@ -2601,6 +2610,15 @@ static qhandle_t UE_RegisterModelReal( const char *name ) {
 		} else {
 			UE_AttachWeaponImage( &mesh, surfs, numSurfs );
 			UE_AttachSurfaceParts( &mesh, surfs, numSurfs );
+			/* telep.md3 has no surface shader. The spawn column is teleportEffect:
+			   additive, scrolled, and faded by the entity color. */
+			if ( Q_stristr( name, "models/misc/telep" ) && mesh.numParts < 1 && numSurfs > 0 ) {
+				uePowerStage_t stage;
+				int stages = UE_ParsePowerStages( "teleportEffect", &stage, 1 );
+				if ( stages > 0 ) {
+					UE_AddPowerPart( &mesh, &surfs[0], stage.flags, stage.image );
+				}
+			}
 		}
 		if ( mesh.numParts > 0 ) {
 			int add = 0;
@@ -2732,7 +2750,8 @@ static int UE_IsMarkShader( const char *name ) {
 	}
 	base = strrchr( name, '/' );
 	base = base ? base + 1 : name;
-	return !Q_stricmp( base, "bloodMark" );
+	/* markShadow is the soft blob under a player. Same darken blend as a bullet mark. */
+	return !Q_stricmp( base, "bloodMark" ) || !Q_stricmp( base, "markShadow" );
 }
 
 static void UE_StoreMark( int shader, const polyVert_t *verts, int numVerts ) {
@@ -2910,10 +2929,42 @@ static void UE_RenderScene( const refdef_t *fd ) {
 		}
 		{
 			int before = frame.numFx;
-			UE_PushFx( &frame, UE_SpriteKind( UE_ShaderName( ent->customShader ) ), ent );
+			const char *spriteShader = UE_ShaderName( ent->customShader );
+			UE_PushFx( &frame, UE_SpriteKind( spriteShader ), ent );
 			/* railDisc spins the ring. The sprite's own rotation is 0. */
-			if ( frame.numFx > before && UE_Has( UE_ShaderName( ent->customShader ), "railDisc" ) ) {
+			if ( frame.numFx > before && UE_Has( spriteShader, "railDisc" ) ) {
 				frame.fx[frame.numFx - 1].rotation = -30.0f * ( fd->time / 1000.0f );
+			}
+			/* rocketExplosion crossfades eight additive frames. GL_ONE
+			   ignores the sprite alpha, and the wave is the fade. */
+			if ( frame.numFx > before && UE_Has( spriteShader, "rocketExplosion" )
+				&& ent->customShader >= 1 && ent->customShader <= ue_numShaders ) {
+				ueFx_t *fx = &frame.fx[frame.numFx - 1];
+				ueShader_t *sh = &ue_shaders[ent->customShader - 1];
+				double age;
+				double pos;
+				int index;
+				UE_EnsureImage( (int)ent->customShader );
+				if ( sh->animFrames >= 2 && sh->animSpeed > 0.0f ) {
+					age = fd->time / 1000.0 - ent->shaderTime;
+					if ( age < 0.0 ) {
+						age = 0.0;
+					}
+					pos = age * sh->animSpeed;
+					index = (int)pos;
+					if ( index >= sh->animFrames ) {
+						index = sh->animFrames - 1;
+						pos = index + 0.999;
+					}
+					if ( index < 0 ) {
+						index = 0;
+					}
+					fx->anim = (float)( index + 1 ) + (float)( pos - index );
+					fx->rgba[0] = 255;
+					fx->rgba[1] = 255;
+					fx->rgba[2] = 255;
+					fx->rgba[3] = 255;
+				}
 			}
 		}
 	}
@@ -2972,6 +3023,11 @@ static void UE_RenderScene( const refdef_t *fd ) {
 				dst->oldframe = sh->animFrames;
 				dst->backlerp = (float)( pos - (int)pos );
 			}
+		}
+		/* The column is one frame. The fade lives in shaderRGBA, which this
+		   packet does not carry, so the picture reads it from backlerp. */
+		if ( Q_stristr( model->name, "models/misc/telep" ) ) {
+			dst->backlerp = ent->shaderRGBA[0] * ( 1.0f / 255.0f );
 		}
 	}
 	for ( i = 0; i < frame.numEnts; i++ ) {
