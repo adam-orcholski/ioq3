@@ -226,6 +226,7 @@ Players, rail slugs, and rockets collide with the BSP. The mesh in UE is what th
 Rules for the first rebuild:
 
 - World and inline-model silhouettes stay within a couple of Quake units of the draw surfaces. At scale 2.54 that is about 5 cm.
+- The remake picture may add triangles on those faces so the rooms stop reading as boxes. The openings stay. Fire and the other animated textures become Niagara and materials. The brief is in [UE_REBUILD_REMAKE.md](UE_REBUILD_REMAKE.md).
 - Detail goes into normal maps, roughness, emissive, decals, and meshes that sit on the surface without covering a sightline.
 - A free redesign of a layout is a new game. It is out of this scope.
 - Every converted map needs a alignment pass: load the BSP in ioquake3 and the level in UE, draw the BSP triangles as a debug overlay, and list the places they diverge.
@@ -367,7 +368,7 @@ Players and the view weapon are the meshes that want a DCC. Unreal can paint the
 
 What gets rebuilt:
 
-- Maps. New albedo, normal, and roughness on the structural shell, inspired by the retail surfaces and not traced from them. Wear and decals sit on those faces. The shell's triangles stay the BSP.
+- Maps. The rooms stay the BSP solid. The drawn shell adds triangles, bevels, and relief so it stops reading as boxes, in the retail neo-gothic horror, pushed further. Fire and the other animated textures become Niagara and materials. Nanite and Lumen are for that remake level. The import level stays on the lightmap. A copy of a `pak0` image stays out. The brief is in [UE_REBUILD_REMAKE.md](UE_REBUILD_REMAKE.md).
 - Ornaments. New meshes for statues, skulls, torches, banners, flares, and the other props, placed at the retail entity origin. The baked retail triangles for that prop are hidden. The new shape is not a copy of the MD3.
 - Effects. A new look for rails, lightning, plasma, smoke, blood, shells, and sprites. Each one still uses the origin, old origin, radius, rotation, color, and shader the client already sent.
 - Players. New topology and materials for the 25 models, including the phase 5 skeleton when a mesh needs one. Skins stay material slots. Invisibility, quad, battle suit, and regen stay obvious.
@@ -384,7 +385,7 @@ What stays:
 
 An original remake map and a remake of a stock map are different. A new layout this project designs can be shipped. A room-for-room recreation of `q3dm1` or `q3dm6`, even with new textures, is still id's map and cannot go in a public download. Requiring Steam does not license that redistribution.
 
-Exit criterion: play a match on the rebuilt map with the stock rules and the stock `.bsp`. Doors, jumps, teleporters, and shot endpoints match the unrebuilt map. The overlay lists no silhouette break. The picture reads as a modern version of that map, including one player, one view weapon, and the common effects. One showcase map meets the exit. The other retail maps repeat the same check. The materials are project art. The geometry they sit on is still the retail shell, and phase 8 is what ships that pair.
+Exit criterion: play a match on the rebuilt map with the stock rules and the stock `.bsp`. Doors, jumps, teleporters, and shot endpoints match the unrebuilt map. The overlay lists no silhouette break. The picture reads as a modern version of that map, including one player, one view weapon, and the common effects. One showcase map meets the exit. The other retail maps repeat the same check. The materials are project art. The openings and the collision are still the retail shell. The drawn surface may be denser. Phase 8 is what ships that pair.
 
 The work list for one showcase map, and the rule that the next map waits on the showcase match, is in [UE_REBUILD_IMPL.md](UE_REBUILD_IMPL.md).
 
