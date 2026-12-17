@@ -66,7 +66,8 @@ void UE_FreePose( ueMd3Pose_t *pose );
 int UE_AcceptPlayerModel( const char *name );
 void UE_ResetPlayerFilter( void );
 
-/* 1 for a weapon, a muzzle flash, an impact model, or a projectile. */
+/* 1 for a weapon, a muzzle flash, an impact model, a projectile, or a
+   pickup under models/powerups/ (shards, armor, health, ammo, powerups). */
 int UE_AcceptWeaponModel( const char *name );
 
 #endif

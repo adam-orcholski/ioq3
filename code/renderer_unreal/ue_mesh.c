@@ -983,5 +983,10 @@ int UE_AcceptWeaponModel( const char *name ) {
 	if ( !Q_stricmpn( name, "models/ammo/", 12 ) ) {
 		return 1;
 	}
+	/* Armor shards, health, ammo boxes, and powerups. cgame already submits
+	   these entities. Without a mesh the picture drops them. */
+	if ( !Q_stricmpn( name, "models/powerups/", 16 ) ) {
+		return 1;
+	}
 	return 0;
 }

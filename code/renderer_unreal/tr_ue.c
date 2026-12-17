@@ -893,14 +893,54 @@ static void UE_LoadShaderScripts( void ) {
 	}
 }
 
-/* First real map in the shader, or the white image when that is all it has. */
+/* MD3 pickup surfaces store models/powerups/armor/shard2.tga. The script
+   name is that path without the image extension. */
+static void UE_ShaderStem( const char *in, char *out, int outLen ) {
+	const char *slash;
+	const char *dot;
+	const char *ext;
+	if ( !out || outLen < 1 ) {
+		return;
+	}
+	Q_strncpyz( out, in ? in : "", outLen );
+	slash = strrchr( out, '/' );
+	dot = strrchr( out, '.' );
+	if ( !dot || ( slash && dot < slash ) ) {
+		return;
+	}
+	ext = dot + 1;
+	if ( !Q_stricmp( ext, "tga" ) || !Q_stricmp( ext, "jpg" ) || !Q_stricmp( ext, "jpeg" ) || !Q_stricmp( ext, "png" ) ) {
+		out[(int)( dot - out )] = '\0';
+	}
+}
+
+/* Pickup MD3s name the image. Other shaders stay an exact match so a mark
+   or a weapon does not bind a different script. */
+static int UE_SameShader( const char *scriptName, const char *query, const char *stem ) {
+	if ( !scriptName || !query ) {
+		return 0;
+	}
+	if ( !Q_stricmp( scriptName, query ) ) {
+		return 1;
+	}
+	if ( Q_stristr( query, "models/powerups/" ) && stem && stem[0] && !Q_stricmp( scriptName, stem ) ) {
+		return 1;
+	}
+	return 0;
+}
+
+/* First real map in the shader, or the white image when that is all it has.
+   A pickup whose color is blended over an environment map uses that model
+   texture. A sphere or a ring that only has an effect map keeps the first map. */
 static qboolean UE_FindShaderImage( const char *shaderName, char *image, int imageSize, qboolean *whiteOnly ) {
 	const char *p;
 	const char *end;
 	char tok[128];
 	char name[128];
+	char stem[128];
 	image[0] = '\0';
 	*whiteOnly = qfalse;
+	UE_ShaderStem( shaderName, stem, sizeof( stem ) );
 	UE_LoadShaderScripts();
 	if ( !ue_shaderText ) {
 		return qfalse;
@@ -912,6 +952,7 @@ static qboolean UE_FindShaderImage( const char *shaderName, char *image, int ima
 		qboolean match;
 		qboolean sawWhite = qfalse;
 		char found[128];
+		char modelMap[128];
 		p = UE_Lex( p, end, tok, sizeof( tok ) );
 		if ( !tok[0] ) {
 			break;
@@ -925,8 +966,9 @@ static qboolean UE_FindShaderImage( const char *shaderName, char *image, int ima
 			continue;
 		}
 		depth = 1;
-		match = !Q_stricmp( name, shaderName );
+		match = UE_SameShader( name, shaderName, stem );
 		found[0] = '\0';
+		modelMap[0] = '\0';
 		while ( p < end && depth > 0 ) {
 			p = UE_Lex( p, end, tok, sizeof( tok ) );
 			if ( !tok[0] ) {
@@ -949,8 +991,13 @@ static qboolean UE_FindShaderImage( const char *shaderName, char *image, int ima
 					if ( !Q_stricmp( tok, "$whiteimage" ) ) {
 						sawWhite = qtrue;
 					}
-				} else if ( !found[0] && tok[0] && tok[0] != '{' ) {
-					Q_strncpyz( found, tok, sizeof( found ) );
+				} else if ( tok[0] && tok[0] != '{' ) {
+					if ( !found[0] ) {
+						Q_strncpyz( found, tok, sizeof( found ) );
+					}
+					if ( !Q_stricmpn( name, "models/powerups/", 16 ) && !Q_stricmpn( tok, "models/", 7 ) ) {
+						Q_strncpyz( modelMap, tok, sizeof( modelMap ) );
+					}
 				}
 			} else if ( !Q_stricmp( tok, "animMap" ) ) {
 				p = UE_Lex( p, end, tok, sizeof( tok ) );
@@ -961,6 +1008,10 @@ static qboolean UE_FindShaderImage( const char *shaderName, char *image, int ima
 			}
 		}
 		if ( match ) {
+			if ( modelMap[0] ) {
+				Q_strncpyz( image, modelMap, imageSize );
+				return qtrue;
+			}
 			if ( found[0] ) {
 				Q_strncpyz( image, found, imageSize );
 				return qtrue;
@@ -1678,10 +1729,12 @@ static int UE_ShaderIsAdditive( const char *shaderName ) {
 	const char *end;
 	char tok[128];
 	char name[128];
+	char stem[128];
 	int additive = 0;
 	if ( !shaderName || !shaderName[0] ) {
 		return 0;
 	}
+	UE_ShaderStem( shaderName, stem, sizeof( stem ) );
 	UE_LoadShaderScripts();
 	if ( !ue_shaderText ) {
 		return 0;
@@ -1704,7 +1757,7 @@ static int UE_ShaderIsAdditive( const char *shaderName ) {
 			continue;
 		}
 		depth = 1;
-		match = !Q_stricmp( name, shaderName );
+		match = UE_SameShader( name, shaderName, stem );
 		while ( p < end && depth > 0 ) {
 			p = UE_Lex( p, end, tok, sizeof( tok ) );
 			if ( !tok[0] ) {
@@ -1764,17 +1817,20 @@ static void UE_AttachSurfaceParts( ueMesh_t *mesh, const ueMd3Surf_t *surfs, int
 	int i;
 	int additive = 0;
 	int differ = 0;
-	if ( numSurfs < 2 ) {
+	if ( numSurfs < 1 ) {
 		return;
 	}
 	for ( i = 0; i < numSurfs; i++ ) {
 		if ( UE_ShaderIsAdditive( surfs[i].shader ) ) {
 			additive = 1;
 		}
-		if ( Q_stricmp( surfs[i].shader, surfs[0].shader ) ) {
+		if ( i > 0 && Q_stricmp( surfs[i].shader, surfs[0].shader ) ) {
 			differ = 1;
 		}
 	}
+	/* One opaque surface keeps the single albedo. A health sphere or an
+	   additive powerup shell is one surface, and it still has to be a part
+	   or the picture draws that glow as solid skin. */
 	if ( !additive && !differ ) {
 		return;
 	}
