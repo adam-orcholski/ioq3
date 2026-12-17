@@ -29,6 +29,7 @@
 #include "IPAddress.h"
 #include "Misc/FileHelper.h"
 #include "UnrealClient.h"
+#include "HAL/IConsoleManager.h"
 
 namespace
 {
@@ -320,10 +321,31 @@ void ASpikeReceiver::ReadPictureMode()
 	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: picture mode %s"), bRemakePicture ? TEXT("remake") : TEXT("import"));
 }
 
+void ASpikeReceiver::ApplyRemakeRendering()
+{
+	if (!bRemakePicture)
+	{
+		return;
+	}
+	auto SetInt = [](const TCHAR* Name, int32 Value)
+	{
+		if (IConsoleVariable* Cvar = IConsoleManager::Get().FindConsoleVariable(Name))
+		{
+			Cvar->Set(Value, ECVF_SetByCode);
+		}
+	};
+	/* Import stays on the lightmap. The remake level is Nanite plus Lumen. */
+	SetInt(TEXT("r.Nanite"), 1);
+	SetInt(TEXT("r.DynamicGlobalIlluminationMethod"), 1);
+	SetInt(TEXT("r.ReflectionMethod"), 1);
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: remake picture uses Lumen and Nanite"));
+}
+
 void ASpikeReceiver::BeginPlay()
 {
 	Super::BeginPlay();
 	ReadPictureMode();
+	ApplyRemakeRendering();
 
 	/* The engine opens its own console on tilde. That key is the Quake console. */
 	if (UInputSettings* Settings = GetMutableDefault<UInputSettings>())

@@ -155,7 +155,7 @@ The remake replaces the card with the Unreal feature that matches the motion. Th
 | `import` | `/Game/Porter/<map>_picture`, built from the player's `pak0`. Lightmap color. Lumen off. |
 | `remake` | `/Game/Remake/<map>_picture`. Nanite detail, Lumen, Niagara, and materials. |
 
-`q3dm1` in remake mode is `/Game/Remake/q3dm1_picture`. A missing level logs `remake level ... is not built` and leaves the porter shell hidden.
+`q3dm1` in remake mode looks for `/Game/Remake/q3dm1_picture`. That level is not built. A missing level logs `remake level ... is not built` and leaves the porter shell hidden.
 
 The remake level brings its own materials and dressing lights. It does not need the porter `sky_light` actor. Gameplay lights stay the ones the client sends: muzzle flashes, rockets, and BFG trails, unshadowed and additive, at the Quake radius. Lumen and the new fire lights must not hide those reads.
 

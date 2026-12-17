@@ -187,6 +187,7 @@ private:
 	UMaterialInterface* FxMaterialFor(int32 Handle, bool bBlend);
 	UMaterialInterface* MarkMaterialFor(int32 Handle, bool bEnergy);
 	void ReadPictureMode();
+	void ApplyRemakeRendering();
 	FString PictureMapAsset(const FString& Stem) const;
 	bool ApplyRemakeStandIn(FSpikeMesh& Mesh);
 	UPrimitiveComponent* EnsureRemakePiece(TArray<UPrimitiveComponent*>& Slots, int32 Index, UStaticMesh* StaticMesh, USkeletalMesh* SkelMesh);
