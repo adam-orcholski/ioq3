@@ -2535,6 +2535,20 @@ static int UE_Has( const char *s, const char *part ) {
 	return s && part && Q_stristr( s, part ) != NULL;
 }
 
+/* The weapon and the player are submitted again with this shader on top. */
+static int UE_ShellKind( const char *shader ) {
+	if ( UE_Has( shader, "invis" ) ) {
+		return 3;
+	}
+	if ( UE_Has( shader, "battle" ) ) {
+		return 2;
+	}
+	if ( UE_Has( shader, "regen" ) || UE_Has( shader, "quad" ) ) {
+		return 1;
+	}
+	return 0;
+}
+
 static int UE_IsMarkShader( const char *name ) {
 	const char *base;
 	if ( !name || !name[0] ) {
@@ -2751,6 +2765,7 @@ static void UE_RenderScene( const refdef_t *fd ) {
 		dst->reType = (int)ent->reType;
 		dst->shader = (int)ent->customShader;
 		dst->skin = UE_SkinKindOf( (int)ent->customSkin );
+		dst->shell = UE_ShellKind( UE_ShaderName( ent->customShader ) );
 	}
 	for ( i = 0; i < frame.numEnts; i++ ) {
 		UE_EnsureImage( frame.ents[i].shader );

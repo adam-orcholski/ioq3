@@ -47,6 +47,18 @@ private:
 		int32 Frame = -1;
 		int32 OldFrame = -1;
 		float Lerp = -1.f;
+		/* The shell puff is baked into a one-frame copy. A later base draw rebuilds it. */
+		bool bPushed = false;
+	};
+
+	/* Quad, battle suit, or invis drawn on top of a view weapon. */
+	struct FViewShell
+	{
+		UProceduralMeshComponent* Component = nullptr;
+		int32 Frame = -1;
+		int32 OldFrame = -1;
+		float Lerp = -1.f;
+		bool bPushed = false;
 	};
 
 	/* One MD3 surface, or one pickup shader stage. Bit 0 of the part flags
@@ -106,6 +118,7 @@ private:
 		float ViewLerp = -1.f;
 		UProceduralMeshComponent* Component = nullptr;
 		UProceduralMeshComponent* ViewComponent = nullptr;
+		TArray<FViewShell> ViewShells;
 		/* Extra world copies. Slot 0 is Component. Each bot and effect gets one. */
 		TArray<FMeshCopy> Copies;
 		/* Remake stand-in. Resolved once from /Game/Remake/Models. */
@@ -129,6 +142,8 @@ private:
 		int32 Shader = 0;
 		/* 0 default, 1 red, 2 blue. */
 		int32 Skin = 0;
+		/* 0 model, 1 quad or regen, 2 battle suit, 3 invisibility. */
+		int32 Shell = 0;
 	};
 
 	struct FWatchKey
@@ -197,7 +212,10 @@ private:
 	void EnsureViewComponent(FSpikeMesh& Mesh);
 	UProceduralMeshComponent* EnsureWorldCopy(FSpikeMesh& Mesh, int32 Index);
 	void PlaceWorldCopy(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, const FSpikeEnt& Ent, int32& CacheFrame, int32& CacheOld, float& CacheLerp);
-	void PoseComponent(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, int32 Frame, int32 OldFrame, float Backlerp, int32& CacheFrame, int32& CacheOld, float& CacheLerp);
+	void PoseComponent(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, int32 Frame, int32 OldFrame, float Backlerp, int32& CacheFrame, int32& CacheOld, float& CacheLerp, float NormalPush);
+	void ApplySurfaceMaterial(UProceduralMeshComponent* Comp, const FSpikeMesh& Mesh, UMaterialInterface* Override, bool bView);
+	UMaterialInterface* ShellMaterial(int32 Handle, int32 Kind);
+	void ShowShell(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, const FSpikeEnt& Ent, int32& CacheFrame, int32& CacheOld, float& CacheLerp, bool& bPushed, bool bView);
 	void ApplyFrame();
 	void DressPorter(ULevel* Level);
 	void ApplyFog();
@@ -264,6 +282,7 @@ private:
 	TArray<FSpikeFx> Fx;
 	TArray<FFxSlot> FxSlots;
 	TArray<TObjectPtr<UMaterialInterface>> AddByImage;
+	TArray<TObjectPtr<UMaterialInterface>> ShellByImage;
 	TArray<TObjectPtr<UMaterialInterface>> FxAddByImage;
 	TArray<TObjectPtr<UMaterialInterface>> FxBlendByImage;
 	TArray<TObjectPtr<UMaterialInterface>> MarkByImage;
@@ -297,6 +316,7 @@ private:
 	float QuadVidH = 720.f;
 	bool bLoggedQuads = false;
 	bool bLoggedViewWeapon = false;
+	bool bLoggedShell = false;
 	bool bLoggedSarge = false;
 	bool bLoggedLight = false;
 	bool bLoggedCinematic = false;

@@ -666,6 +666,14 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 		Mesh.ViewComponent->DestroyComponent();
 		Mesh.ViewComponent = nullptr;
 	}
+	for (FViewShell& Shell : Mesh.ViewShells)
+	{
+		if (Shell.Component)
+		{
+			Shell.Component->DestroyComponent();
+		}
+	}
+	Mesh.ViewShells.Reset();
 	for (FMeshCopy& Copy : Mesh.Copies)
 	{
 		if (Copy.Component)
@@ -1008,10 +1016,163 @@ void ASpikeReceiver::PlaceWorldCopy(FSpikeMesh& Mesh, UProceduralMeshComponent* 
 			Comp->SetMaterial(0, Spark);
 		}
 	}
-	PoseComponent(Mesh, Comp, Ent.Frame, Ent.OldFrame, Ent.Backlerp, CacheFrame, CacheOld, CacheLerp);
+	PoseComponent(Mesh, Comp, Ent.Frame, Ent.OldFrame, Ent.Backlerp, CacheFrame, CacheOld, CacheLerp, 0.f);
 }
 
-void ASpikeReceiver::PoseComponent(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, int32 Frame, int32 OldFrame, float Backlerp, int32& CacheFrame, int32& CacheOld, float& CacheLerp)
+void ASpikeReceiver::ApplySurfaceMaterial(UProceduralMeshComponent* Comp, const FSpikeMesh& Mesh, UMaterialInterface* Override, bool bView)
+{
+	if (!Comp)
+	{
+		return;
+	}
+	if (Mesh.Parts.Num() < 1)
+	{
+		UMaterialInterface* Mat = Override;
+		if (!Mat)
+		{
+			Mat = bView ? Mesh.ViewSkinMaterial : Mesh.SkinMaterial;
+		}
+		if (!Mat && bView)
+		{
+			Mat = ViewWeaponMaterial.Get();
+		}
+		if (Mat)
+		{
+			Comp->SetMaterial(0, Mat);
+		}
+		return;
+	}
+	int32 Section = 0;
+	for (const FMeshPart& Part : Mesh.Parts)
+	{
+		if (Part.SourceVerts.Num() < 3)
+		{
+			continue;
+		}
+		UMaterialInterface* Mat = Override;
+		if (!Mat)
+		{
+			Mat = (bView && Part.ViewMaterial) ? Part.ViewMaterial : Part.Material;
+		}
+		if (Mat)
+		{
+			Comp->SetMaterial(Section, Mat);
+		}
+		Section++;
+	}
+}
+
+UMaterialInterface* ASpikeReceiver::ShellMaterial(int32 Handle, int32 Kind)
+{
+	if (Kind < 1 || !Images.IsValidIndex(Handle) || !Images[Handle])
+	{
+		return nullptr;
+	}
+	if (ShellByImage.Num() <= Handle)
+	{
+		ShellByImage.SetNum(Handle + 1);
+	}
+	if (ShellByImage[Handle])
+	{
+		return ShellByImage[Handle];
+	}
+	/* Quad scrolls like the weapon shader. Battle suit is the gold shell. */
+	float ScrollS = 1.f;
+	float ScrollT = 0.1f;
+	float Rotate = 30.f;
+	if (Kind == 2)
+	{
+		ScrollS = 0.3f;
+		ScrollT = 0.3f;
+		Rotate = 333.f;
+	}
+	else if (Kind == 3)
+	{
+		ScrollS = 0.f;
+		ScrollT = 0.f;
+		Rotate = 0.f;
+	}
+	/* Shader images are clamped for HUD pics. A shell scrolls and rotates, and
+	   Quake repeats the map. Clamp holds every face on the border, which is
+	   the white frame of the battle-suit spin. */
+	UTexture2D* Tex = Images[Handle];
+	if (Tex->AddressX != TA_Wrap || Tex->AddressY != TA_Wrap)
+	{
+		Tex->AddressX = TA_Wrap;
+		Tex->AddressY = TA_Wrap;
+		Tex->UpdateResource();
+	}
+	UMaterialInstanceDynamic* Material = SpikeTex(this, TEXT("/Game/Spike/M_PickupAdd.M_PickupAdd"), Tex);
+	SetPickup(Material, true, ScrollS, ScrollT, Rotate, 1.f);
+	ModelMaterials.Add(Material);
+	ShellByImage[Handle] = Material;
+	return Material;
+}
+
+static void PushShellSections(UProceduralMeshComponent* Comp, float Push)
+{
+	if (!Comp || Push == 0.f)
+	{
+		return;
+	}
+	const int32 Sections = Comp->GetNumSections();
+	for (int32 Section = 0; Section < Sections; Section++)
+	{
+		FProcMeshSection* Sec = Comp->GetProcMeshSection(Section);
+		if (!Sec || Sec->ProcVertexBuffer.Num() < 3)
+		{
+			continue;
+		}
+		TArray<FVector> Pos;
+		TArray<FVector> Nrm;
+		TArray<FVector2D> UV;
+		TArray<FLinearColor> Color;
+		TArray<FProcMeshTangent> Tangents;
+		Pos.Reserve(Sec->ProcVertexBuffer.Num());
+		Nrm.Reserve(Sec->ProcVertexBuffer.Num());
+		UV.Reserve(Sec->ProcVertexBuffer.Num());
+		Color.Reserve(Sec->ProcVertexBuffer.Num());
+		Tangents.Reserve(Sec->ProcVertexBuffer.Num());
+		for (const FProcMeshVertex& Vert : Sec->ProcVertexBuffer)
+		{
+			Pos.Add(Vert.Position + Vert.Normal * Push);
+			Nrm.Add(Vert.Normal);
+			UV.Add(Vert.UV0);
+			Color.Add(FLinearColor(Vert.Color));
+			Tangents.Add(Vert.Tangent);
+		}
+		Comp->UpdateMeshSection_LinearColor(Section, Pos, Nrm, UV, Color, Tangents);
+	}
+}
+
+void ASpikeReceiver::ShowShell(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, const FSpikeEnt& Ent, int32& CacheFrame, int32& CacheOld, float& CacheLerp, bool& bPushed, bool bView)
+{
+	if (!Comp)
+	{
+		return;
+	}
+	UMaterialInterface* Mat = ShellMaterial(Ent.Shader, Ent.Shell);
+	if (Mat)
+	{
+		ApplySurfaceMaterial(Comp, Mesh, Mat, bView);
+	}
+	Comp->SetCastShadow(false);
+	Comp->SetCastHiddenShadow(false);
+	Comp->SetVisibility((Ent.RenderFx & RfThirdPerson) == 0);
+	/* Quake fattens the shell by half a unit so it does not fight the model. */
+	const float Push = 0.5f * Scale;
+	if (Mesh.NumAnimFrames >= 2)
+	{
+		PoseComponent(Mesh, Comp, Ent.Frame, Ent.OldFrame, Ent.Backlerp, CacheFrame, CacheOld, CacheLerp, Push);
+	}
+	else if (!bPushed)
+	{
+		PushShellSections(Comp, Push);
+		bPushed = true;
+	}
+}
+
+void ASpikeReceiver::PoseComponent(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, int32 Frame, int32 OldFrame, float Backlerp, int32& CacheFrame, int32& CacheOld, float& CacheLerp, float NormalPush)
 {
 	const int32 Count = Mesh.Vertices.Num();
 	if (!Comp || Count < 1 || Mesh.NumAnimFrames < 2)
@@ -1057,6 +1218,13 @@ void ASpikeReceiver::PoseComponent(FSpikeMesh& Mesh, UProceduralMeshComponent* C
 		{
 			Pos[i] = OldP[i] * Lerp + NewP[i] * Front;
 			Nrm[i] = (OldN[i] * Lerp + NewN[i] * Front).GetSafeNormal();
+		}
+	}
+	if (NormalPush != 0.f)
+	{
+		for (int32 i = 0; i < Count; i++)
+		{
+			Pos[i] += Nrm[i] * NormalPush;
 		}
 	}
 	TArray<FProcMeshTangent> Tangents;
@@ -1487,7 +1655,7 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 	for (uint16 i = 0; i < NumEnts; i++)
 	{
 		const uint16 NameLen = ReadU16(P, End, Ok);
-		if (!Ok || NameLen > NameMax || P + NameLen + 76 > End)
+		if (!Ok || NameLen > NameMax || P + NameLen + 80 > End)
 		{
 			return;
 		}
@@ -1512,6 +1680,7 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 		ReadU32(P, End, Ok);
 		Ent.Shader = (int32)ReadU32(P, End, Ok);
 		Ent.Skin = (int32)ReadU32(P, End, Ok);
+		Ent.Shell = (int32)ReadU32(P, End, Ok);
 		if (!Ok)
 		{
 			return;
@@ -2946,6 +3115,13 @@ void ASpikeReceiver::ApplyFrame()
 {
 	for (FSpikeMesh& Mesh : Meshes)
 	{
+		for (FViewShell& Shell : Mesh.ViewShells)
+		{
+			if (Shell.Component)
+			{
+				Shell.Component->SetVisibility(false);
+			}
+		}
 		if (!Mesh.Component)
 		{
 			continue;
@@ -3018,8 +3194,10 @@ void ASpikeReceiver::ApplyFrame()
 		{
 			continue;
 		}
-		const FSpikeEnt* ViewEnt = nullptr;
-		TArray<const FSpikeEnt*> WorldHits;
+		const FSpikeEnt* ViewBase = nullptr;
+		TArray<const FSpikeEnt*> ViewShells;
+		TArray<const FSpikeEnt*> WorldBases;
+		TArray<const FSpikeEnt*> WorldShells;
 		for (const FSpikeEnt& Ent : Ents)
 		{
 			if (Ent.Name != Mesh.Name)
@@ -3028,72 +3206,144 @@ void ASpikeReceiver::ApplyFrame()
 			}
 			if (Ent.RenderFx & RfFirstPerson)
 			{
-				ViewEnt = &Ent;
+				if (Ent.Shell > 0)
+				{
+					ViewShells.Add(&Ent);
+				}
+				else
+				{
+					ViewBase = &Ent;
+				}
+			}
+			else if (Ent.Shell > 0)
+			{
+				WorldShells.Add(&Ent);
 			}
 			else
 			{
-				WorldHits.Add(&Ent);
+				WorldBases.Add(&Ent);
 			}
 		}
-		if (WorldHits.Num() < 1)
+		if (WorldBases.Num() < 1)
 		{
 			Mesh.Component->SetVisibility(false);
 			Mesh.Component->SetCastHiddenShadow(false);
 		}
-		for (int32 Hit = 0; Hit < WorldHits.Num(); Hit++)
+		for (int32 Hit = 0; Hit < WorldBases.Num(); Hit++)
 		{
 			UProceduralMeshComponent* Comp = EnsureWorldCopy(Mesh, Hit);
+			if (Hit > 0 && Mesh.Copies[Hit - 1].bPushed)
+			{
+				FillPartSections(Mesh, Comp, false);
+				Mesh.Copies[Hit - 1].bPushed = false;
+				Mesh.Copies[Hit - 1].Frame = -1;
+			}
 			int32& CacheFrame = Hit == 0 ? Mesh.WorldFrame : Mesh.Copies[Hit - 1].Frame;
 			int32& CacheOld = Hit == 0 ? Mesh.WorldOld : Mesh.Copies[Hit - 1].OldFrame;
 			float& CacheLerp = Hit == 0 ? Mesh.WorldLerp : Mesh.Copies[Hit - 1].Lerp;
-			PlaceWorldCopy(Mesh, Comp, *WorldHits[Hit], CacheFrame, CacheOld, CacheLerp);
+			PlaceWorldCopy(Mesh, Comp, *WorldBases[Hit], CacheFrame, CacheOld, CacheLerp);
 		}
-		for (int32 Extra = WorldHits.Num(); Extra <= Mesh.Copies.Num(); Extra++)
+		const int32 ShellSlot0 = WorldBases.Num() == 0 ? 1 : WorldBases.Num();
+		for (int32 Hit = 0; Hit < WorldShells.Num(); Hit++)
 		{
-			UProceduralMeshComponent* Comp = Extra == 0 ? Mesh.Component : Mesh.Copies[Extra - 1].Component;
-			if (Comp && Extra > 0)
+			const int32 Slot = ShellSlot0 + Hit;
+			UProceduralMeshComponent* Comp = EnsureWorldCopy(Mesh, Slot);
+			Comp->SetWorldTransform(FTransform(EntityMatrix(*WorldShells[Hit])));
+			int32& CacheFrame = Mesh.Copies[Slot - 1].Frame;
+			int32& CacheOld = Mesh.Copies[Slot - 1].OldFrame;
+			float& CacheLerp = Mesh.Copies[Slot - 1].Lerp;
+			ShowShell(Mesh, Comp, *WorldShells[Hit], CacheFrame, CacheOld, CacheLerp, Mesh.Copies[Slot - 1].bPushed, false);
+		}
+		const int32 UsedSlots = ShellSlot0 + WorldShells.Num();
+		for (int32 Extra = WorldBases.Num() > 0 ? UsedSlots : 0; Extra <= Mesh.Copies.Num(); Extra++)
+		{
+			if (WorldBases.Num() < 1 && Extra == 0)
 			{
-				Comp->SetVisibility(false);
-				Comp->SetCastHiddenShadow(false);
+				continue;
+			}
+			if (Extra >= UsedSlots && Extra > 0)
+			{
+				UProceduralMeshComponent* Comp = Mesh.Copies[Extra - 1].Component;
+				if (Comp)
+				{
+					Comp->SetVisibility(false);
+					Comp->SetCastHiddenShadow(false);
+				}
 			}
 		}
-		if (!bLoggedSarge && Mesh.Name.Contains(TEXT("sarge/lower")) && WorldHits.Num() >= 2)
+		if (!bLoggedSarge && Mesh.Name.Contains(TEXT("sarge/lower")) && WorldBases.Num() >= 2)
 		{
 			bLoggedSarge = true;
-			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: sarge bodies %d"), WorldHits.Num());
+			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: sarge bodies %d"), WorldBases.Num());
 		}
-		if (!ViewEnt)
+		if (ViewBase)
 		{
+			EnsureViewComponent(Mesh);
 			if (Mesh.ViewComponent)
 			{
-				Mesh.ViewComponent->SetVisibility(false);
+				Mesh.ViewComponent->SetVisibility(true);
+				Mesh.ViewComponent->SetWorldTransform(FTransform(EntityMatrix(*ViewBase)));
+				if (IsSparkModel(Mesh.Name))
+				{
+					UMaterialInterface* Spark = ViewBase->Shader > 0 ? AddMaterialFor(ViewBase->Shader) : nullptr;
+					if (!Spark)
+					{
+						Spark = Mesh.AddMaterial;
+					}
+					if (Spark)
+					{
+						Mesh.ViewComponent->SetMaterial(0, Spark);
+					}
+				}
+				PoseComponent(Mesh, Mesh.ViewComponent, ViewBase->Frame, ViewBase->OldFrame, ViewBase->Backlerp, Mesh.ViewFrame, Mesh.ViewOld, Mesh.ViewLerp, 0.f);
+				if (!bLoggedViewWeapon)
+				{
+					bLoggedViewWeapon = true;
+					UE_LOG(LogTemp, Display, TEXT("ioq3 spike: view weapon %s"), *Mesh.Name);
+				}
 			}
-			continue;
 		}
-		EnsureViewComponent(Mesh);
-		if (!Mesh.ViewComponent)
+		else if (Mesh.ViewComponent)
 		{
-			continue;
+			Mesh.ViewComponent->SetVisibility(false);
 		}
-		Mesh.ViewComponent->SetVisibility(true);
-		Mesh.ViewComponent->SetWorldTransform(FTransform(EntityMatrix(*ViewEnt)));
-		if (IsSparkModel(Mesh.Name))
+		for (int32 Hit = 0; Hit < ViewShells.Num(); Hit++)
 		{
-			UMaterialInterface* Spark = ViewEnt->Shader > 0 ? AddMaterialFor(ViewEnt->Shader) : nullptr;
-			if (!Spark)
+			while (Mesh.ViewShells.Num() <= Hit)
 			{
-				Spark = Mesh.AddMaterial;
+				FViewShell Created;
+				Created.Component = NewObject<UProceduralMeshComponent>(this);
+				Created.Component->SetupAttachment(GetRootComponent());
+				Created.Component->RegisterComponent();
+				Created.Component->SetCastShadow(false);
+				Created.Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				Created.Component->SetTranslucentSortPriority(120);
+				Created.Component->SetVisibility(false);
+				if (Mesh.Parts.Num() > 0)
+				{
+					FillPartSections(Mesh, Created.Component, true);
+				}
+				else if (Mesh.Vertices.Num() > 0)
+				{
+					TArray<FProcMeshTangent> Tangents;
+					TArray<FLinearColor> Colors;
+					Colors.Init(FLinearColor::White, Mesh.Vertices.Num());
+					Created.Component->CreateMeshSection_LinearColor(0, Mesh.Vertices, Mesh.Indices, Mesh.Normals, Mesh.UVs, Colors, Tangents, false);
+				}
+				Mesh.ViewShells.Add(Created);
 			}
-			if (Spark)
+			FViewShell& Slot = Mesh.ViewShells[Hit];
+			if (!Slot.Component)
 			{
-				Mesh.ViewComponent->SetMaterial(0, Spark);
+				continue;
 			}
-		}
-		PoseComponent(Mesh, Mesh.ViewComponent, ViewEnt->Frame, ViewEnt->OldFrame, ViewEnt->Backlerp, Mesh.ViewFrame, Mesh.ViewOld, Mesh.ViewLerp);
-		if (!bLoggedViewWeapon)
-		{
-			bLoggedViewWeapon = true;
-			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: view weapon %s"), *Mesh.Name);
+			Slot.Component->SetWorldTransform(FTransform(EntityMatrix(*ViewShells[Hit])));
+			ShowShell(Mesh, Slot.Component, *ViewShells[Hit], Slot.Frame, Slot.OldFrame, Slot.Lerp, Slot.bPushed, true);
+			if (!bLoggedShell)
+			{
+				bLoggedShell = true;
+				UE_LOG(LogTemp, Display, TEXT("ioq3 spike: weapon shell %d %s"), ViewShells[Hit]->Shell, *Mesh.Name);
+			}
 		}
 	}
 	ApplyLights();

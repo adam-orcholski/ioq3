@@ -41,8 +41,11 @@ scroll speeds in tenths per second. Bits 24-31 are rotate degrees per
 second divided by 2. Width 0 uses the mesh albedo. An older picture
 stops after the indices.
 
-Each draw entity ends with a u32 skin kind after the shader handle.
-0 is the default skin, 1 is red, 2 is blue.
+Each draw entity ends with a u32 skin kind after the shader handle,
+then a u32 powerup shell. Skin 0 is the default, 1 is red, 2 is blue.
+Shell 0 is the model itself. 1 is the quad or regen shell, 2 is the
+battle suit shell, and 3 is invisibility. A shell is a second draw of
+the same model.
 
 A frame may continue after the lights with u16 effect count, then that
 many 40-byte records: u16 kind, u16 unused, four color bytes, f32 radius,
@@ -147,6 +150,7 @@ typedef struct ueDrawEnt_s {
 	int	reType;
 	int	shader;			/* customShader handle, 0 when the mesh texture is enough */
 	int	skin;			/* 0 default, 1 red, 2 blue */
+	int	shell;			/* 0 model, 1 quad/regen, 2 battle suit, 3 invis */
 } ueDrawEnt_t;
 
 typedef struct ueLightMsg_s {

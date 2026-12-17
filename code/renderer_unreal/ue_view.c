@@ -206,7 +206,7 @@ static void UE_ParseFrame( const unsigned char *buf, int len, ueFrame_t *frame )
 		}
 		nameLen = RU16( p );
 		p += 2;
-		if ( nameLen > UE_NAME_MAX || p + nameLen + 76 > buf + len ) {
+		if ( nameLen > UE_NAME_MAX || p + nameLen + 80 > buf + len ) {
 			break;
 		}
 		memcpy( e->name, p, nameLen );
@@ -232,6 +232,8 @@ static void UE_ParseFrame( const unsigned char *buf, int len, ueFrame_t *frame )
 		p += 4;
 		p += 4;
 		e->skin = (int)RU32( p );
+		p += 4;
+		e->shell = (int)RU32( p );
 		p += 4;
 		frame->numEnts++;
 	}
