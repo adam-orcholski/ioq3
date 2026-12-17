@@ -62,12 +62,12 @@ int UE_LoadMd3Morph( const unsigned char *data, int size, const char *name, ueMe
 
 void UE_FreePose( ueMd3Pose_t *pose );
 
-/* 1 for models/players/sarge lower, upper, and head. Other players stay out. */
+/* 1 for any models/players/ MD3. cgame registers lower, upper, and head. */
 int UE_AcceptPlayerModel( const char *name );
 void UE_ResetPlayerFilter( void );
 
-/* 1 for a weapon, a muzzle flash, an impact model, a projectile, or a
-   pickup under models/powerups/ (shards, armor, health, ammo, powerups). */
+/* 1 for a weapon, a muzzle flash, an impact model, a projectile, a pickup
+   under models/powerups/, a gib, a flag, a map model, or models/misc/. */
 int UE_AcceptWeaponModel( const char *name );
 
 #endif

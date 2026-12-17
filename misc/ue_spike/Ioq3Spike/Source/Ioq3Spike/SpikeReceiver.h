@@ -66,8 +66,18 @@ private:
 		TArray<uint8> Rgba;
 		int32 TexW = 0;
 		int32 TexH = 0;
+		TArray<uint8> RedRgba;
+		int32 RedW = 0;
+		int32 RedH = 0;
+		TArray<uint8> BlueRgba;
+		int32 BlueW = 0;
+		int32 BlueH = 0;
 		UMaterialInterface* Material = nullptr;
 		UMaterialInterface* ViewMaterial = nullptr;
+		UMaterialInterface* RedMaterial = nullptr;
+		UMaterialInterface* BlueMaterial = nullptr;
+		/* Original vertex index for each vertex in this section. */
+		TArray<int32> SourceVerts;
 	};
 
 	struct FSpikeMesh
@@ -117,6 +127,8 @@ private:
 		float Backlerp = 0.f;
 		int32 RenderFx = 0;
 		int32 Shader = 0;
+		/* 0 default, 1 red, 2 blue. */
+		int32 Skin = 0;
 	};
 
 	struct FWatchKey

@@ -609,9 +609,10 @@ void ASpikeReceiver::FillPartSections(FSpikeMesh& Mesh, UProceduralMeshComponent
 	Comp->ClearAllMeshSections();
 	TArray<FProcMeshTangent> Tangents;
 	int32 Section = 0;
-	for (const FMeshPart& Part : Mesh.Parts)
+	for (FMeshPart& Part : Mesh.Parts)
 	{
 		UMaterialInterface* Mat = bView && Part.ViewMaterial ? Part.ViewMaterial : Part.Material;
+		Part.SourceVerts.Reset();
 		if (Part.bAdditive && !Mat)
 		{
 			continue;
@@ -636,6 +637,7 @@ void ASpikeReceiver::FillPartSections(FSpikeMesh& Mesh, UProceduralMeshComponent
 			{
 				New = V.Num();
 				Remap[Old] = New;
+				Part.SourceVerts.Add(Old);
 				V.Add(Mesh.Vertices[Old]);
 				N.Add(Mesh.Normals.IsValidIndex(Old) ? Mesh.Normals[Old] : FVector::UpVector);
 				UV.Add(Mesh.UVs.IsValidIndex(Old) ? Mesh.UVs[Old] : FVector2D::ZeroVector);
@@ -645,6 +647,7 @@ void ASpikeReceiver::FillPartSections(FSpikeMesh& Mesh, UProceduralMeshComponent
 		}
 		if (I.Num() < 3)
 		{
+			Part.SourceVerts.Reset();
 			continue;
 		}
 		Comp->CreateMeshSection_LinearColor(Section, V, I, N, UV, C, Tangents, false);
@@ -753,6 +756,30 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 				}
 			}
 		}
+		auto TeamMat = [this](TArray<uint8>& Bytes, int32 W, int32 H, UMaterialInterface*& Out)
+		{
+			Out = nullptr;
+			if (W < 1 || H < 1 || Bytes.Num() != W * H * 4)
+			{
+				Bytes.Empty();
+				return;
+			}
+			UTexture2D* TeamTex = MakeModelTexture(this, W, H, Bytes.GetData());
+			Bytes.Empty();
+			if (!TeamTex)
+			{
+				return;
+			}
+			ModelTextures.Add(TeamTex);
+			UMaterialInstanceDynamic* TeamSkin = SpikeTex(this, TEXT("/Game/Spike/M_Skin.M_Skin"), TeamTex);
+			if (TeamSkin)
+			{
+				ModelMaterials.Add(TeamSkin);
+				Out = TeamSkin;
+			}
+		};
+		TeamMat(Part.RedRgba, Part.RedW, Part.RedH, Part.RedMaterial);
+		TeamMat(Part.BlueRgba, Part.BlueW, Part.BlueH, Part.BlueMaterial);
 		Part.Rgba.Empty();
 		if (!Part.Material && !Part.bAdditive)
 		{
@@ -944,6 +971,31 @@ void ASpikeReceiver::PlaceWorldCopy(FSpikeMesh& Mesh, UProceduralMeshComponent* 
 	Comp->SetCastShadow(bCast);
 	Comp->SetVisibility(!bShadowOnly);
 	Comp->SetWorldTransform(FTransform(EntityMatrix(Ent)));
+	if (Mesh.Name.Contains(TEXT("players/")))
+	{
+		int32 Section = 0;
+		for (const FMeshPart& Part : Mesh.Parts)
+		{
+			if (Part.SourceVerts.Num() < 3)
+			{
+				continue;
+			}
+			UMaterialInterface* SkinMat = Part.Material;
+			if (Ent.Skin == 1 && Part.RedMaterial)
+			{
+				SkinMat = Part.RedMaterial;
+			}
+			else if (Ent.Skin == 2 && Part.BlueMaterial)
+			{
+				SkinMat = Part.BlueMaterial;
+			}
+			if (SkinMat)
+			{
+				Comp->SetMaterial(Section, SkinMat);
+			}
+			Section++;
+		}
+	}
 	if (IsSparkModel(Mesh.Name))
 	{
 		UMaterialInterface* Spark = Ent.Shader > 0 ? AddMaterialFor(Ent.Shader) : nullptr;
@@ -962,9 +1014,7 @@ void ASpikeReceiver::PlaceWorldCopy(FSpikeMesh& Mesh, UProceduralMeshComponent* 
 void ASpikeReceiver::PoseComponent(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, int32 Frame, int32 OldFrame, float Backlerp, int32& CacheFrame, int32& CacheOld, float& CacheLerp)
 {
 	const int32 Count = Mesh.Vertices.Num();
-	/* A split model keeps each surface in its own section. Posing section 0
-	   with the whole vertex list would smash the body into the flame. */
-	if (!Comp || Count < 1 || Mesh.NumAnimFrames < 2 || Mesh.Parts.Num() > 0)
+	if (!Comp || Count < 1 || Mesh.NumAnimFrames < 2)
 	{
 		return;
 	}
@@ -1010,6 +1060,37 @@ void ASpikeReceiver::PoseComponent(FSpikeMesh& Mesh, UProceduralMeshComponent* C
 		}
 	}
 	TArray<FProcMeshTangent> Tangents;
+	if (Mesh.Parts.Num() > 0)
+	{
+		/* Each surface is its own section. The index list is not the section order. */
+		int32 Section = 0;
+		for (const FMeshPart& Part : Mesh.Parts)
+		{
+			if (Part.SourceVerts.Num() < 3)
+			{
+				continue;
+			}
+			TArray<FVector> SP;
+			TArray<FVector> SN;
+			TArray<FVector2D> SUV;
+			TArray<FLinearColor> SC;
+			const int32 N = Part.SourceVerts.Num();
+			SP.SetNumUninitialized(N);
+			SN.SetNumUninitialized(N);
+			SUV.SetNumUninitialized(N);
+			SC.Init(FLinearColor::White, N);
+			for (int32 i = 0; i < N; i++)
+			{
+				const int32 Src = Part.SourceVerts[i];
+				SP[i] = Pos.IsValidIndex(Src) ? Pos[Src] : FVector::ZeroVector;
+				SN[i] = Nrm.IsValidIndex(Src) ? Nrm[Src] : FVector::UpVector;
+				SUV[i] = Mesh.UVs.IsValidIndex(Src) ? Mesh.UVs[Src] : FVector2D::ZeroVector;
+			}
+			Comp->UpdateMeshSection_LinearColor(Section, SP, SN, SUV, SC, Tangents);
+			Section++;
+		}
+		return;
+	}
 	Comp->UpdateMeshSection_LinearColor(0, Pos, Nrm, Mesh.UVs, Mesh.Colors, Tangents);
 }
 
@@ -1228,6 +1309,45 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 								Part.Rgba.Append(P, (int32)PartBytes);
 								P += PartBytes;
 							}
+							if (P < End)
+							{
+								const uint8 Mask = *P++;
+								auto ReadTeam = [&](TArray<uint8>& Bytes, int32& W, int32& H)
+								{
+									if (P + 4 > End)
+									{
+										Ok = false;
+										return;
+									}
+									W = (int32)ReadU16(P, End, Ok);
+									H = (int32)ReadU16(P, End, Ok);
+									if (!Ok || W < 1 || H < 1 || W > 2048 || H > 2048)
+									{
+										Ok = false;
+										return;
+									}
+									const int64 TeamBytes = (int64)W * (int64)H * 4;
+									if (P + TeamBytes > End)
+									{
+										Ok = false;
+										return;
+									}
+									Bytes.Append(P, (int32)TeamBytes);
+									P += TeamBytes;
+								};
+								if (Ok && (Mask & 1u) != 0)
+								{
+									ReadTeam(Part.RedRgba, Part.RedW, Part.RedH);
+								}
+								if (Ok && (Mask & 2u) != 0)
+								{
+									ReadTeam(Part.BlueRgba, Part.BlueW, Part.BlueH);
+								}
+							}
+							if (!Ok)
+							{
+								break;
+							}
 							Slot->Parts.Add(MoveTemp(Part));
 						}
 						if (!Ok)
@@ -1367,7 +1487,7 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 	for (uint16 i = 0; i < NumEnts; i++)
 	{
 		const uint16 NameLen = ReadU16(P, End, Ok);
-		if (!Ok || NameLen > NameMax || P + NameLen + 72 > End)
+		if (!Ok || NameLen > NameMax || P + NameLen + 76 > End)
 		{
 			return;
 		}
@@ -1391,6 +1511,7 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 		Ent.RenderFx = (int32)ReadU32(P, End, Ok);
 		ReadU32(P, End, Ok);
 		Ent.Shader = (int32)ReadU32(P, End, Ok);
+		Ent.Skin = (int32)ReadU32(P, End, Ok);
 		if (!Ok)
 		{
 			return;

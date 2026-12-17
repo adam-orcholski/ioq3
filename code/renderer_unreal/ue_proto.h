@@ -32,12 +32,17 @@ width*height*4 RGBA bytes. extraFrames is the count after frame 0. Width
 0 means there is no albedo. When the model has more than one surface, a
 part list follows that albedo: u16 count, u16 unused, then count records
 of u32 firstIndex, u32 numIndices, u32 flags, u16 width, u16 height,
-and that many RGBA bytes. Bit 0 of flags is additive. Bit 1 is full
-bright. Bit 2 samples a sphere map. Bit 3 is an alpha overlay. Bits
-4-7 are a UV scale, and 0 means 1. Bits 8-15 and 16-23 are signed
+and that many RGBA bytes, then one mask byte. Bit 0 of the mask is a
+red team image and bit 1 is a blue team image, each u16 width, u16
+height, and RGBA, in that order. Bit 0 of flags is additive. Bit 1 is
+full bright. Bit 2 samples a sphere map. Bit 3 is an alpha overlay.
+Bits 4-7 are a UV scale, and 0 means 1. Bits 8-15 and 16-23 are signed
 scroll speeds in tenths per second. Bits 24-31 are rotate degrees per
 second divided by 2. Width 0 uses the mesh albedo. An older picture
 stops after the indices.
+
+Each draw entity ends with a u32 skin kind after the shader handle.
+0 is the default skin, 1 is red, 2 is blue.
 
 A frame may continue after the lights with u16 effect count, then that
 many 40-byte records: u16 kind, u16 unused, four color bytes, f32 radius,
@@ -93,6 +98,13 @@ typedef struct ueMeshPart_s {
 	int		texW;
 	int		texH;
 	unsigned char	*rgba;
+	/* Team skins. Null when that .skin file has no line for the surface. */
+	int		texWRed;
+	int		texHRed;
+	unsigned char	*rgbaRed;
+	int		texWBlue;
+	int		texHBlue;
+	unsigned char	*rgbaBlue;
 } ueMeshPart_t;
 
 typedef struct ueMesh_s {
@@ -134,6 +146,7 @@ typedef struct ueDrawEnt_s {
 	int	renderfx;
 	int	reType;
 	int	shader;			/* customShader handle, 0 when the mesh texture is enough */
+	int	skin;			/* 0 default, 1 red, 2 blue */
 } ueDrawEnt_t;
 
 typedef struct ueLightMsg_s {

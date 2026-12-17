@@ -706,9 +706,65 @@ static void UE_BeginRegistration( glconfig_t *config ) {
 	ri.Printf( PRINT_ALL, "----- unreal spike renderer -----\n" );
 }
 
-static qhandle_t UE_RegisterIgnored( const char *name ) {
-	(void)name;
-	return 1;
+#define UE_MAX_SKINS 128
+
+typedef struct ueSkinRec_s {
+	char	name[MAX_QPATH];
+	int	kind;		/* 0 default, 1 red, 2 blue */
+} ueSkinRec_t;
+
+static ueSkinRec_t ue_skins[UE_MAX_SKINS];
+static int ue_numSkins;
+
+static int UE_SkinKindFromName( const char *name ) {
+	if ( !name ) {
+		return 0;
+	}
+	if ( Q_stristr( name, "_blue" ) || Q_stristr( name, "/blue.skin" ) ) {
+		return 2;
+	}
+	if ( Q_stristr( name, "_red" ) || Q_stristr( name, "/red.skin" ) ) {
+		return 1;
+	}
+	return 0;
+}
+
+static int UE_SkinKindOf( int handle ) {
+	if ( handle < 1 || handle > ue_numSkins ) {
+		return 0;
+	}
+	return ue_skins[handle - 1].kind;
+}
+
+/* A missing file is 0 so cgame can fall back. The same path keeps its handle. */
+static qhandle_t UE_RegisterSkin( const char *name ) {
+	void *buf = NULL;
+	int len;
+	int i;
+	if ( !name || !name[0] ) {
+		return 0;
+	}
+	for ( i = 0; i < ue_numSkins; i++ ) {
+		if ( !Q_stricmp( ue_skins[i].name, name ) ) {
+			return i + 1;
+		}
+	}
+	len = ri.FS_ReadFile( name, &buf );
+	if ( !buf || len <= 0 ) {
+		if ( buf ) {
+			ri.FS_FreeFile( buf );
+		}
+		return 0;
+	}
+	ri.FS_FreeFile( buf );
+	if ( ue_numSkins >= UE_MAX_SKINS ) {
+		ri.Printf( PRINT_WARNING, "unreal spike: skin table full, %s\n", name );
+		return 0;
+	}
+	Q_strncpyz( ue_skins[ue_numSkins].name, name, sizeof( ue_skins[0].name ) );
+	ue_skins[ue_numSkins].kind = UE_SkinKindFromName( name );
+	ue_numSkins++;
+	return ue_numSkins;
 }
 
 static void UE_NoVis( const byte *vis ) { (void)vis; }
@@ -1658,61 +1714,168 @@ static int UE_ReadSkinLines( const char *text, int len, char surfs[][64], char i
 	return count;
 }
 
-static void UE_AttachPlayerSkin( ueMesh_t *mesh, const ueMd3Surf_t *surfs, int numSurfs ) {
-	char skin[MAX_QPATH];
-	char skinSurfs[32][64];
-	char skinImages[32][MAX_QPATH];
+static void UE_CopyPartImage( ueMeshPart_t *part, byte *pic, int w, int h );
+
+static int UE_LoadSkinTable( const char *path, char surfs[][64], char images[][MAX_QPATH], int maxLines ) {
 	void *buf = NULL;
 	int len;
 	int lines;
-	int w = 0;
-	int h = 0;
-	int best = -1;
-	int bestVerts = -1;
-	int i;
-	int line;
-	const char *image = NULL;
-	byte *pic;
-	char *dot;
-
-	Q_strncpyz( skin, mesh->name, sizeof( skin ) );
-	dot = strrchr( skin, '.' );
-	if ( !dot ) {
-		return;
+	if ( !path || !path[0] ) {
+		return 0;
 	}
-	*dot = '\0';
-	Q_strcat( skin, sizeof( skin ), "_default.skin" );
-	len = ri.FS_ReadFile( skin, &buf );
+	len = ri.FS_ReadFile( path, &buf );
 	if ( !buf || len <= 0 ) {
 		if ( buf ) {
 			ri.FS_FreeFile( buf );
 		}
-		return;
+		return 0;
 	}
-	lines = UE_ReadSkinLines( (const char *)buf, len, skinSurfs, skinImages, 32 );
+	lines = UE_ReadSkinLines( (const char *)buf, len, surfs, images, maxLines );
 	ri.FS_FreeFile( buf );
-	for ( i = 0; i < numSurfs; i++ ) {
-		if ( surfs[i].numVerts > bestVerts ) {
-			best = i;
-			bestVerts = surfs[i].numVerts;
+	return lines;
+}
+
+static const char *UE_FindSkinImage( char surfs[][64], char images[][MAX_QPATH], int lines, const char *surf ) {
+	int i;
+	if ( !surf || !surf[0] ) {
+		return NULL;
+	}
+	for ( i = 0; i < lines; i++ ) {
+		if ( !Q_stricmp( surfs[i], surf ) ) {
+			return images[i];
 		}
 	}
-	if ( best >= 0 ) {
-		for ( line = 0; line < lines; line++ ) {
-			if ( !Q_stricmp( skinSurfs[line], surfs[best].name ) ) {
-				image = skinImages[line];
-				break;
-			}
-		}
+	return NULL;
+}
+
+static void UE_PlayerSkinPath( const char *model, const char *which, char *out, int outLen ) {
+	char *dot;
+	Q_strncpyz( out, model, outLen );
+	dot = strrchr( out, '.' );
+	if ( dot ) {
+		*dot = '\0';
 	}
-	if ( !image && lines > 0 ) {
-		image = skinImages[0];
-	}
-	if ( !image ) {
+	Q_strcat( out, outLen, "_" );
+	Q_strcat( out, outLen, which );
+	Q_strcat( out, outLen, ".skin" );
+}
+
+static void UE_StoreTeamImage( ueMeshPart_t *part, int which, const char *image ) {
+	byte *pic;
+	int w = 0;
+	int h = 0;
+	int bytes;
+	unsigned char **dst;
+	int *dw;
+	int *dh;
+	if ( !part || !image || !image[0] ) {
 		return;
 	}
 	pic = UE_ImageForName( image, &w, &h );
-	UE_TakeAlbedo( mesh, pic, w, h );
+	if ( !pic || w < 1 || h < 1 || w > 2048 || h > 2048 ) {
+		if ( pic ) {
+			ri.Free( pic );
+		}
+		return;
+	}
+	if ( which == 1 ) {
+		dst = &part->rgbaRed;
+		dw = &part->texWRed;
+		dh = &part->texHRed;
+	} else {
+		dst = &part->rgbaBlue;
+		dw = &part->texWBlue;
+		dh = &part->texHBlue;
+	}
+	bytes = w * h * 4;
+	*dst = (unsigned char *)malloc( (size_t)bytes );
+	if ( !*dst ) {
+		ri.Free( pic );
+		return;
+	}
+	memcpy( *dst, pic, (size_t)bytes );
+	*dw = w;
+	*dh = h;
+	ri.Free( pic );
+}
+
+/* One part per MD3 surface, from lower_default.skin (and the red and blue
+   files when they exist). The largest surface no longer paints the whole body. */
+static void UE_AttachPlayerSkin( ueMesh_t *mesh, const ueMd3Surf_t *surfs, int numSurfs ) {
+	char defPath[MAX_QPATH];
+	char redPath[MAX_QPATH];
+	char bluePath[MAX_QPATH];
+	char defSurfs[32][64];
+	char defImages[32][MAX_QPATH];
+	char redSurfs[32][64];
+	char redImages[32][MAX_QPATH];
+	char blueSurfs[32][64];
+	char blueImages[32][MAX_QPATH];
+	int defN;
+	int redN;
+	int blueN;
+	int i;
+	int redCount = 0;
+	int blueCount = 0;
+
+	if ( !mesh || !mesh->name[0] ) {
+		return;
+	}
+	UE_PlayerSkinPath( mesh->name, "default", defPath, sizeof( defPath ) );
+	UE_PlayerSkinPath( mesh->name, "red", redPath, sizeof( redPath ) );
+	UE_PlayerSkinPath( mesh->name, "blue", bluePath, sizeof( bluePath ) );
+	defN = UE_LoadSkinTable( defPath, defSurfs, defImages, 32 );
+	redN = UE_LoadSkinTable( redPath, redSurfs, redImages, 32 );
+	blueN = UE_LoadSkinTable( bluePath, blueSurfs, blueImages, 32 );
+	for ( i = 0; i < numSurfs; i++ ) {
+		const char *image;
+		const char *teamImage;
+		ueMeshPart_t *part;
+		byte *pic;
+		int w = 0;
+		int h = 0;
+		if ( surfs[i].numIndices < 3 ) {
+			continue;
+		}
+		if ( mesh->numParts >= UE_MAX_PARTS ) {
+			ri.Printf( PRINT_WARNING, "unreal spike: %s ran out of parts\n", mesh->name );
+			break;
+		}
+		image = UE_FindSkinImage( defSurfs, defImages, defN, surfs[i].name );
+		part = &mesh->parts[mesh->numParts];
+		memset( part, 0, sizeof( *part ) );
+		part->firstIndex = surfs[i].firstIndex;
+		part->numIndices = surfs[i].numIndices;
+		pic = NULL;
+		if ( image && image[0] ) {
+			pic = UE_ImageForName( image, &w, &h );
+		}
+		if ( !pic && surfs[i].shader[0] ) {
+			pic = UE_ImageForName( surfs[i].shader, &w, &h );
+		}
+		UE_CopyPartImage( part, pic, w, h );
+		if ( !part->rgba ) {
+			continue;
+		}
+		mesh->numParts++;
+		teamImage = UE_FindSkinImage( redSurfs, redImages, redN, surfs[i].name );
+		if ( teamImage ) {
+			UE_StoreTeamImage( part, 1, teamImage );
+			if ( part->rgbaRed ) {
+				redCount++;
+			}
+		}
+		teamImage = UE_FindSkinImage( blueSurfs, blueImages, blueN, surfs[i].name );
+		if ( teamImage ) {
+			UE_StoreTeamImage( part, 2, teamImage );
+			if ( part->rgbaBlue ) {
+				blueCount++;
+			}
+		}
+	}
+	if ( redCount > 0 || blueCount > 0 ) {
+		ri.Printf( PRINT_ALL, "unreal spike: %s team skins red %d blue %d\n", mesh->name, redCount, blueCount );
+	}
 }
 
 static int UE_IsOne( const char *s ) {
@@ -2197,7 +2360,7 @@ static qhandle_t UE_RegisterModelReal( const char *name ) {
 	}
 	existing = UE_Find( name );
 	if ( existing ) {
-		if ( UE_AcceptWeaponModel( name ) && !existing->hasMesh ) {
+		if ( ( UE_AcceptWeaponModel( name ) || UE_AcceptPlayerModel( name ) ) && !existing->hasMesh ) {
 			return 0;
 		}
 		return UE_Handle( existing );
@@ -2217,7 +2380,7 @@ static qhandle_t UE_RegisterModelReal( const char *name ) {
 	if ( !buf || len <= 0 ) {
 		ri.Printf( PRINT_WARNING, "unreal spike: could not read %s\n", filename );
 		/* cgame treats 0 as missing and falls back, for example shotgun_hand. */
-		if ( UE_AcceptWeaponModel( name ) ) {
+		if ( UE_AcceptWeaponModel( name ) || UE_AcceptPlayerModel( name ) ) {
 			return 0;
 		}
 		return UE_Handle( m );
@@ -2240,7 +2403,7 @@ static qhandle_t UE_RegisterModelReal( const char *name ) {
 			free( normals );
 			free( frameNames );
 			ri.FS_FreeFile( buf );
-			if ( UE_AcceptWeaponModel( name ) ) {
+			if ( UE_AcceptWeaponModel( name ) || UE_AcceptPlayerModel( name ) ) {
 				return 0;
 			}
 			return UE_Handle( m );
@@ -2259,6 +2422,9 @@ static qhandle_t UE_RegisterModelReal( const char *name ) {
 		}
 		if ( UE_AcceptPlayerModel( name ) ) {
 			UE_AttachPlayerSkin( &mesh, surfs, numSurfs );
+			if ( mesh.numParts < 1 ) {
+				UE_AttachWeaponImage( &mesh, surfs, numSurfs );
+			}
 		} else {
 			UE_AttachWeaponImage( &mesh, surfs, numSurfs );
 			UE_AttachSurfaceParts( &mesh, surfs, numSurfs );
@@ -2584,6 +2750,7 @@ static void UE_RenderScene( const refdef_t *fd ) {
 		dst->renderfx = ent->renderfx;
 		dst->reType = (int)ent->reType;
 		dst->shader = (int)ent->customShader;
+		dst->skin = UE_SkinKindOf( (int)ent->customSkin );
 	}
 	for ( i = 0; i < frame.numEnts; i++ ) {
 		UE_EnsureImage( frame.ents[i].shader );
@@ -2792,7 +2959,7 @@ refexport_t *GetRefAPI( int apiVersion, refimport_t *rimp ) {
 	re.Shutdown = UE_Shutdown;
 	re.BeginRegistration = UE_BeginRegistration;
 	re.RegisterModel = UE_RegisterModelReal;
-	re.RegisterSkin = UE_RegisterIgnored;
+	re.RegisterSkin = UE_RegisterSkin;
 	re.RegisterShader = UE_RegisterShader;
 	re.RegisterShaderNoMip = UE_RegisterShader;
 	re.LoadWorld = UE_LoadWorld;

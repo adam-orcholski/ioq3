@@ -956,15 +956,20 @@ void UE_FreePose( ueMd3Pose_t *pose ) {
 void UE_ResetPlayerFilter( void ) {
 }
 
-int UE_AcceptPlayerModel( const char *name ) {
-	const char *players = "models/players/sarge/";
-	const char *part;
-
-	if ( !name || Q_stricmpn( name, players, (int)strlen( players ) ) ) {
+static int UE_HasPrefix( const char *name, const char *prefix ) {
+	if ( !name || !prefix ) {
 		return 0;
 	}
-	part = name + strlen( players );
-	return !Q_stricmp( part, "lower.md3" ) || !Q_stricmp( part, "upper.md3" ) || !Q_stricmp( part, "head.md3" );
+	return !Q_stricmpn( name, prefix, (int)strlen( prefix ) );
+}
+
+int UE_AcceptPlayerModel( const char *name ) {
+	/* Every family, including characters/ and heads/. cgame asks for the
+	   lower, upper, and head it needs. A missing file returns handle 0. */
+	if ( !name || strstr( name, ".skin" ) || strstr( name, ".shader" ) ) {
+		return 0;
+	}
+	return UE_HasPrefix( name, "models/players/" );
 }
 
 int UE_AcceptWeaponModel( const char *name ) {
@@ -974,18 +979,23 @@ int UE_AcceptWeaponModel( const char *name ) {
 	if ( strstr( name, ".skin" ) || strstr( name, ".shader" ) ) {
 		return 0;
 	}
-	if ( !Q_stricmpn( name, "models/weapons2/", 16 ) ) {
+	if ( UE_HasPrefix( name, "models/weapons2/" ) ) {
 		return 1;
 	}
-	if ( !Q_stricmpn( name, "models/weaphits/", 16 ) ) {
+	if ( UE_HasPrefix( name, "models/weaphits/" ) ) {
 		return 1;
 	}
-	if ( !Q_stricmpn( name, "models/ammo/", 12 ) ) {
+	if ( UE_HasPrefix( name, "models/ammo/" ) ) {
 		return 1;
 	}
 	/* Armor shards, health, ammo boxes, and powerups. cgame already submits
 	   these entities. Without a mesh the picture drops them. */
-	if ( !Q_stricmpn( name, "models/powerups/", 16 ) ) {
+	if ( UE_HasPrefix( name, "models/powerups/" ) ) {
+		return 1;
+	}
+	/* Gibs, CTF flags, map ornaments, and the teleporter model. */
+	if ( UE_HasPrefix( name, "models/gibs/" ) || UE_HasPrefix( name, "models/flags/" )
+		|| UE_HasPrefix( name, "models/mapobjects/" ) || UE_HasPrefix( name, "models/misc/" ) ) {
 		return 1;
 	}
 	return 0;

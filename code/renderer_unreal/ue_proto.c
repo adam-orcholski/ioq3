@@ -81,14 +81,19 @@ unsigned char *UE_PackMap( const char *name, int *outLen ) {
 	return UE_Finish( p, payloadLen, outLen );
 }
 
-static int UE_PartTexBytes( const ueMeshPart_t *part ) {
-	if ( !part->rgba || part->texW < 1 || part->texH < 1 || part->texW > 2048 || part->texH > 2048 ) {
+static int UE_ImageBytes( int w, int h, const unsigned char *rgba ) {
+	if ( !rgba || w < 1 || h < 1 || w > 2048 || h > 2048 ) {
 		return 0;
 	}
-	return part->texW * part->texH * 4;
+	return w * h * 4;
 }
 
-static int UE_PartBytes( const ueMesh_t *mesh ) {
+static int UE_PartTexBytes( const ueMeshPart_t *part ) {
+	return UE_ImageBytes( part->texW, part->texH, part->rgba );
+}
+
+/* team 0 still writes the mask byte so the picture can tell there is no team image. */
+static int UE_PartBytes( const ueMesh_t *mesh, int team ) {
 	int i;
 	int n;
 	if ( mesh->numParts < 1 ) {
@@ -96,9 +101,30 @@ static int UE_PartBytes( const ueMesh_t *mesh ) {
 	}
 	n = 4;
 	for ( i = 0; i < mesh->numParts && i < UE_MAX_PARTS; i++ ) {
-		n += 16 + UE_PartTexBytes( &mesh->parts[i] );
+		const ueMeshPart_t *part = &mesh->parts[i];
+		n += 16 + UE_PartTexBytes( part ) + 1;
+		if ( team ) {
+			if ( UE_ImageBytes( part->texWRed, part->texHRed, part->rgbaRed ) > 0 ) {
+				n += 4 + UE_ImageBytes( part->texWRed, part->texHRed, part->rgbaRed );
+			}
+			if ( UE_ImageBytes( part->texWBlue, part->texHBlue, part->rgbaBlue ) > 0 ) {
+				n += 4 + UE_ImageBytes( part->texWBlue, part->texHBlue, part->rgbaBlue );
+			}
+		}
 	}
 	return n;
+}
+
+static unsigned char *UE_PutImage( unsigned char *w, int tw, int th, const unsigned char *rgba ) {
+	int bytes = UE_ImageBytes( tw, th, rgba );
+	UE_PutU16( w, (unsigned)tw );
+	UE_PutU16( w + 2, (unsigned)th );
+	w += 4;
+	if ( bytes > 0 ) {
+		memcpy( w, rgba, (size_t)bytes );
+		w += bytes;
+	}
+	return w;
 }
 
 unsigned char *UE_PackMesh( const ueMesh_t *mesh, int *outLen ) {
@@ -108,6 +134,7 @@ unsigned char *UE_PackMesh( const ueMesh_t *mesh, int *outLen ) {
 	int extra = 0;
 	int albedoBytes = 0;
 	int partBytes = 0;
+	int team = 1;
 	int tail = 0;
 	int payloadLen;
 	unsigned char *p;
@@ -121,9 +148,15 @@ unsigned char *UE_PackMesh( const ueMesh_t *mesh, int *outLen ) {
 	if ( mesh->albedo && mesh->albedoW > 0 && mesh->albedoH > 0 && mesh->albedoW <= 2048 && mesh->albedoH <= 2048 ) {
 		albedoBytes = mesh->albedoW * mesh->albedoH * 4;
 	}
-	partBytes = UE_PartBytes( mesh );
+	partBytes = UE_PartBytes( mesh, team );
 	if ( extra > 0 || albedoBytes > 0 || partBytes > 0 ) {
 		long long bytes = 4LL + (long long)extra * (long long)mesh->numVerts * 24LL + 4LL + (long long)albedoBytes + (long long)partBytes;
+		if ( bytes > 32LL * 1024LL * 1024LL && team ) {
+			/* Keep the animation and the default skin. Drop red and blue. */
+			team = 0;
+			partBytes = UE_PartBytes( mesh, team );
+			bytes = 4LL + (long long)extra * (long long)mesh->numVerts * 24LL + 4LL + (long long)albedoBytes + (long long)partBytes;
+		}
 		if ( bytes > 32LL * 1024LL * 1024LL ) {
 			extra = 0;
 			albedoBytes = 0;
@@ -214,6 +247,24 @@ unsigned char *UE_PackMesh( const ueMesh_t *mesh, int *outLen ) {
 					memcpy( w, part->rgba, (size_t)texBytes );
 					w += texBytes;
 				}
+				{
+					int redBytes = team ? UE_ImageBytes( part->texWRed, part->texHRed, part->rgbaRed ) : 0;
+					int blueBytes = team ? UE_ImageBytes( part->texWBlue, part->texHBlue, part->rgbaBlue ) : 0;
+					unsigned char mask = 0;
+					if ( redBytes > 0 ) {
+						mask |= 1;
+					}
+					if ( blueBytes > 0 ) {
+						mask |= 2;
+					}
+					*w++ = mask;
+					if ( mask & 1 ) {
+						w = UE_PutImage( w, part->texWRed, part->texHRed, part->rgbaRed );
+					}
+					if ( mask & 2 ) {
+						w = UE_PutImage( w, part->texWBlue, part->texHBlue, part->rgbaBlue );
+					}
+				}
 			}
 		}
 	}
@@ -228,7 +279,7 @@ unsigned char *UE_PackFrame( const ueFrame_t *frame, int *outLen ) {
 
 	for ( e = 0; e < frame->numEnts; e++ ) {
 		payloadLen += 2 + UE_NameLen( frame->ents[e].name );
-		payloadLen += ( 3 + 9 ) * 4 + 8 + 4 + 12;
+		payloadLen += ( 3 + 9 ) * 4 + 8 + 4 + 16;
 	}
 	payloadLen += 2;
 	payloadLen += frame->numLights * ( 3 + 1 + 3 ) * 4;
@@ -286,6 +337,8 @@ unsigned char *UE_PackFrame( const ueFrame_t *frame, int *outLen ) {
 		UE_PutU32( w, (unsigned)ent->reType );
 		w += 4;
 		UE_PutU32( w, (unsigned)ent->shader );
+		w += 4;
+		UE_PutU32( w, (unsigned)ent->skin );
 		w += 4;
 	}
 	UE_PutU16( w, (unsigned)frame->numLights );
@@ -345,7 +398,11 @@ void UE_FreeMesh( ueMesh_t *mesh ) {
 	free( mesh->color );
 	for ( i = 0; i < mesh->numParts && i < UE_MAX_PARTS; i++ ) {
 		free( mesh->parts[i].rgba );
+		free( mesh->parts[i].rgbaRed );
+		free( mesh->parts[i].rgbaBlue );
 		mesh->parts[i].rgba = NULL;
+		mesh->parts[i].rgbaRed = NULL;
+		mesh->parts[i].rgbaBlue = NULL;
 	}
 	mesh->verts = NULL;
 	mesh->indices = NULL;
