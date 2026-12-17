@@ -49,12 +49,20 @@ private:
 		float Lerp = -1.f;
 	};
 
-	/* One MD3 surface. Additive parts are the rocket flame, not the body. */
+	/* One MD3 surface, or one pickup shader stage. Bit 0 of the part flags
+	   is the rocket flame. Pickup stages also carry a full-bright bit. */
 	struct FMeshPart
 	{
 		int32 FirstIndex = 0;
 		int32 NumIndices = 0;
 		bool bAdditive = false;
+		bool bUnlit = false;
+		bool bEnv = false;
+		bool bAlpha = false;
+		float ScrollS = 0.f;
+		float ScrollT = 0.f;
+		float Rotate = 0.f;
+		float UvScale = 1.f;
 		TArray<uint8> Rgba;
 		int32 TexW = 0;
 		int32 TexH = 0;

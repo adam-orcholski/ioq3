@@ -1810,6 +1810,297 @@ static void UE_CopyPartImage( ueMeshPart_t *part, byte *pic, int w, int h ) {
 	ri.Free( pic );
 }
 
+/* Pickup part flags. Bit 0 stays the additive blend so a weapon flame is
+   unchanged. The picture reads that bit on its own. Scroll bytes must not
+   turn a solid shard into a flame card. */
+#define UE_PART_ADD	1
+#define UE_PART_UNLIT	2
+#define UE_PART_ENV	4
+#define UE_PART_ALPHA	8
+
+static float UE_Atof( const char *s ) {
+	float sign = 1.0f;
+	float value = 0.0f;
+	float place = 0.1f;
+	int frac = 0;
+	if ( !s || !s[0] ) {
+		return 0.0f;
+	}
+	if ( *s == '-' ) {
+		sign = -1.0f;
+		s++;
+	} else if ( *s == '+' ) {
+		s++;
+	}
+	while ( *s ) {
+		if ( *s == '.' ) {
+			frac = 1;
+			s++;
+			continue;
+		}
+		if ( *s < '0' || *s > '9' ) {
+			break;
+		}
+		if ( !frac ) {
+			value = value * 10.0f + (float)( *s - '0' );
+		} else {
+			value += place * (float)( *s - '0' );
+			place *= 0.1f;
+		}
+		s++;
+	}
+	return sign * value;
+}
+
+static int UE_ScrollByte( float speed ) {
+	int v = (int)( speed >= 0.0f ? speed * 10.0f + 0.5f : speed * 10.0f - 0.5f );
+	if ( v < -128 ) {
+		v = -128;
+	}
+	if ( v > 127 ) {
+		v = 127;
+	}
+	return v & 255;
+}
+
+static int UE_PackPartFlags( int blend, int env, float scrollS, float scrollT, float rotate, float scale ) {
+	int flags = UE_PART_UNLIT;
+	int scaleN;
+	int rotateN;
+	if ( blend == 1 ) {
+		flags |= UE_PART_ADD;
+	} else if ( blend == 2 ) {
+		flags |= UE_PART_ALPHA;
+	}
+	if ( env ) {
+		flags |= UE_PART_ENV;
+	}
+	if ( scale < 1.5f ) {
+		scaleN = 0;
+	} else {
+		scaleN = (int)( scale + 0.5f );
+		if ( scaleN > 15 ) {
+			scaleN = 15;
+		}
+	}
+	if ( rotate < 0.0f ) {
+		rotate = -rotate;
+	}
+	rotateN = (int)( rotate * 0.5f + 0.5f );
+	if ( rotateN > 255 ) {
+		rotateN = 255;
+	}
+	flags |= scaleN << 4;
+	flags |= UE_ScrollByte( scrollS ) << 8;
+	flags |= UE_ScrollByte( scrollT ) << 16;
+	flags |= rotateN << 24;
+	return flags;
+}
+
+typedef struct uePowerStage_s {
+	char	image[128];
+	int	flags;
+} uePowerStage_t;
+
+/* One part per shader stage. A shard is chrome plus a tint, and a large
+   health cross is a gold sphere map plus a scrolling electric overlay.
+   Collapsing those into the last map is why the pickup color was flat. */
+static int UE_ParsePowerStages( const char *shaderName, uePowerStage_t *out, int maxOut ) {
+	const char *p;
+	const char *end;
+	char tok[128];
+	char name[128];
+	char stem[128];
+	int count = 0;
+	if ( !shaderName || !shaderName[0] || !out || maxOut < 1 ) {
+		return 0;
+	}
+	UE_ShaderStem( shaderName, stem, sizeof( stem ) );
+	UE_LoadShaderScripts();
+	if ( !ue_shaderText ) {
+		return 0;
+	}
+	p = ue_shaderText;
+	end = ue_shaderText + ue_shaderTextLen;
+	while ( p < end ) {
+		int depth;
+		int match;
+		p = UE_Lex( p, end, tok, sizeof( tok ) );
+		if ( !tok[0] ) {
+			break;
+		}
+		if ( tok[0] == '{' || tok[0] == '}' ) {
+			continue;
+		}
+		Q_strncpyz( name, tok, sizeof( name ) );
+		p = UE_Lex( p, end, tok, sizeof( tok ) );
+		if ( tok[0] != '{' ) {
+			continue;
+		}
+		depth = 1;
+		match = UE_SameShader( name, shaderName, stem );
+		while ( p < end && depth > 0 ) {
+			p = UE_Lex( p, end, tok, sizeof( tok ) );
+			if ( !tok[0] ) {
+				break;
+			}
+			if ( tok[0] == '{' ) {
+				depth++;
+				if ( !( match && depth == 2 ) ) {
+					continue;
+				}
+				{
+					char image[128];
+					int blend = 0;
+					int env = 0;
+					float scrollS = 0.0f;
+					float scrollT = 0.0f;
+					float rotate = 0.0f;
+					float scale = 1.0f;
+					image[0] = '\0';
+					while ( p < end && depth > 1 ) {
+						p = UE_Lex( p, end, tok, sizeof( tok ) );
+						if ( !tok[0] ) {
+							break;
+						}
+						if ( tok[0] == '{' ) {
+							depth++;
+							continue;
+						}
+						if ( tok[0] == '}' ) {
+							depth--;
+							continue;
+						}
+						if ( depth != 2 ) {
+							continue;
+						}
+						if ( !Q_stricmp( tok, "map" ) || !Q_stricmp( tok, "clampmap" ) ) {
+							p = UE_Lex( p, end, tok, sizeof( tok ) );
+							if ( tok[0] && tok[0] != '$' && tok[0] != '{' && tok[0] != '}' && !image[0] ) {
+								Q_strncpyz( image, tok, sizeof( image ) );
+							}
+						} else if ( !Q_stricmp( tok, "blendfunc" ) ) {
+							char src[64];
+							p = UE_Lex( p, end, tok, sizeof( tok ) );
+							if ( !Q_stricmp( tok, "add" ) || !Q_stricmp( tok, "GL_add" ) ) {
+								blend = 1;
+							} else if ( !Q_stricmp( tok, "blend" ) ) {
+								blend = 2;
+							} else {
+								Q_strncpyz( src, tok, sizeof( src ) );
+								p = UE_Lex( p, end, tok, sizeof( tok ) );
+								if ( ( UE_IsOne( src ) && UE_IsOne( tok ) ) || ( UE_IsSrcAlpha( src ) && UE_IsOne( tok ) ) ) {
+									blend = 1;
+								} else if ( UE_IsSrcAlpha( src ) && ( !Q_stricmp( tok, "GL_ONE_MINUS_SRC_ALPHA" ) || !Q_stricmp( tok, "one_minus_src_alpha" ) ) ) {
+									blend = 2;
+								}
+							}
+						} else if ( !Q_stricmp( tok, "tcGen" ) ) {
+							p = UE_Lex( p, end, tok, sizeof( tok ) );
+							if ( !Q_stricmp( tok, "environment" ) ) {
+								env = 1;
+							}
+						} else if ( !Q_stricmp( tok, "tcMod" ) ) {
+							p = UE_Lex( p, end, tok, sizeof( tok ) );
+							if ( !Q_stricmp( tok, "scroll" ) ) {
+								p = UE_Lex( p, end, tok, sizeof( tok ) );
+								scrollS = UE_Atof( tok );
+								p = UE_Lex( p, end, tok, sizeof( tok ) );
+								scrollT = UE_Atof( tok );
+							} else if ( !Q_stricmp( tok, "rotate" ) ) {
+								p = UE_Lex( p, end, tok, sizeof( tok ) );
+								rotate = UE_Atof( tok );
+							} else if ( !Q_stricmp( tok, "scale" ) ) {
+								p = UE_Lex( p, end, tok, sizeof( tok ) );
+								scale = UE_Atof( tok );
+								p = UE_Lex( p, end, tok, sizeof( tok ) );
+							} else if ( !Q_stricmp( tok, "turb" ) || !Q_stricmp( tok, "stretch" ) ) {
+								int skip;
+								for ( skip = 0; skip < 4; skip++ ) {
+									p = UE_Lex( p, end, tok, sizeof( tok ) );
+								}
+							}
+						}
+					}
+					if ( image[0] && count < maxOut ) {
+						Q_strncpyz( out[count].image, image, sizeof( out[count].image ) );
+						out[count].flags = UE_PackPartFlags( blend, env, scrollS, scrollT, rotate, scale );
+						count++;
+					}
+				}
+				continue;
+			}
+			if ( tok[0] == '}' ) {
+				depth--;
+				continue;
+			}
+		}
+		if ( match ) {
+			return count;
+		}
+	}
+	return 0;
+}
+
+static void UE_AddPowerPart( ueMesh_t *mesh, const ueMd3Surf_t *surf, int flags, const char *image ) {
+	ueMeshPart_t *part;
+	byte *pic;
+	int w = 0;
+	int h = 0;
+	if ( !mesh || !surf || surf->numIndices < 3 || !image || !image[0] ) {
+		return;
+	}
+	if ( mesh->numParts >= UE_MAX_PARTS ) {
+		ri.Printf( PRINT_WARNING, "unreal spike: %s ran out of parts\n", mesh->name );
+		return;
+	}
+	pic = UE_LoadImageFile( image, &w, &h );
+	if ( !pic ) {
+		ri.Printf( PRINT_WARNING, "unreal spike: pickup image %s missing\n", image );
+		return;
+	}
+	part = &mesh->parts[mesh->numParts];
+	memset( part, 0, sizeof( *part ) );
+	part->firstIndex = surf->firstIndex;
+	part->numIndices = surf->numIndices;
+	part->additive = flags;
+	UE_CopyPartImage( part, pic, w, h );
+	if ( !part->rgba ) {
+		return;
+	}
+	mesh->numParts++;
+	ri.Printf( PRINT_ALL, "unreal spike: %s stage flags 0x%x %s\n", mesh->name, flags, image );
+}
+
+static void UE_AttachPowerupParts( ueMesh_t *mesh, const ueMd3Surf_t *surfs, int numSurfs ) {
+	int i;
+	for ( i = 0; i < numSurfs; i++ ) {
+		uePowerStage_t stages[4];
+		int n;
+		int s;
+		if ( surfs[i].numIndices < 3 ) {
+			continue;
+		}
+		n = UE_ParsePowerStages( surfs[i].shader, stages, 4 );
+		if ( n < 1 ) {
+			char image[128];
+			qboolean whiteOnly = qfalse;
+			int flags = UE_PART_UNLIT;
+			if ( UE_ShaderIsAdditive( surfs[i].shader ) ) {
+				flags |= UE_PART_ADD;
+			}
+			image[0] = '\0';
+			if ( UE_FindShaderImage( surfs[i].shader, image, sizeof( image ), &whiteOnly ) && image[0] ) {
+				UE_AddPowerPart( mesh, &surfs[i], flags, image );
+			}
+			continue;
+		}
+		for ( s = 0; s < n; s++ ) {
+			UE_AddPowerPart( mesh, &surfs[i], stages[s].flags, stages[s].image );
+		}
+	}
+}
+
 /* One material for the whole MD3 paints the rocket flame with the body.
    Keep each surface, and mark the add blends so the picture does not draw
    those cards as solid metal. */
@@ -1818,6 +2109,11 @@ static void UE_AttachSurfaceParts( ueMesh_t *mesh, const ueMd3Surf_t *surfs, int
 	int additive = 0;
 	int differ = 0;
 	if ( numSurfs < 1 ) {
+		return;
+	}
+	/* Shards, armor, health, and powerups. Weapon flames stay on the path below. */
+	if ( !Q_stricmpn( mesh->name, "models/powerups/", 16 ) ) {
+		UE_AttachPowerupParts( mesh, surfs, numSurfs );
 		return;
 	}
 	for ( i = 0; i < numSurfs; i++ ) {
@@ -1971,7 +2267,7 @@ static qhandle_t UE_RegisterModelReal( const char *name ) {
 			int add = 0;
 			int p;
 			for ( p = 0; p < mesh.numParts; p++ ) {
-				add += mesh.parts[p].additive ? 1 : 0;
+				add += ( mesh.parts[p].additive & 1 ) ? 1 : 0;
 			}
 			ri.Printf( PRINT_ALL, "unreal spike: %s parts %d additive %d\n", name, mesh.numParts, add );
 		}

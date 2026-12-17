@@ -1570,6 +1570,82 @@ def make_q3_mist():
     finish(mat)
 
 
+def pickup_coords(mat):
+    # Quake tcGen environment, then scale, rotate, and scroll. UseEnv 0 keeps
+    # the MD3 uv. The picture flips Y, so the sphere s uses the opposite axis.
+    uv = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1600, 0)
+    time = expr(mat, unreal.MaterialExpressionTime, -1600, 160)
+    camera = expr(mat, unreal.MaterialExpressionCameraPositionWS, -1600, 320)
+    world = expr(mat, unreal.MaterialExpressionWorldPosition, -1600, 480)
+    normal = expr(mat, unreal.MaterialExpressionVertexNormalWS, -1600, 640)
+    use_env = scalar_param(mat, "UseEnv", 0.0, -1600, 820)
+    scroll_s = scalar_param(mat, "ScrollS", 0.0, -1600, 940)
+    scroll_t = scalar_param(mat, "ScrollT", 0.0, -1600, 1060)
+    rotate = scalar_param(mat, "Rotate", 0.0, -1600, 1180)
+    scale_s = scalar_param(mat, "ScaleS", 1.0, -1600, 1300)
+    scale_t = scalar_param(mat, "ScaleT", 1.0, -1600, 1420)
+    node = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+        "float2 st = UV;\n"
+        "if (UseEnv > 0.5) {\n"
+        "    float3 viewer = Camera - World;\n"
+        "    float len2 = dot(viewer, viewer);\n"
+        "    if (len2 < 1e-8) viewer = float3(0.0, 0.0, 1.0);\n"
+        "    else viewer *= rsqrt(len2);\n"
+        "    float d = dot(Normal, viewer);\n"
+        "    float3 reflected = Normal * (2.0 * d) - viewer;\n"
+        "    st = float2(0.5 - reflected.y * 0.5, 0.5 - reflected.z * 0.5);\n"
+        "}\n"
+        "st *= float2(ScaleS, ScaleT);\n"
+        "float ang = -Rotate * Time * 0.01745329252;\n"
+        "float cs = cos(ang);\n"
+        "float sn = sin(ang);\n"
+        "float s = st.x;\n"
+        "float t = st.y;\n"
+        "st = float2(\n"
+        "    s * cs + t * (-sn) + (0.5 - 0.5 * cs + 0.5 * sn),\n"
+        "    s * sn + t * cs + (0.5 - 0.5 * sn - 0.5 * cs));\n"
+        "st += frac(float2(ScrollS * Time, ScrollT * Time));\n"
+        "return st;\n",
+        ("UV", "Time", "Camera", "World", "Normal", "UseEnv", "ScrollS", "ScrollT", "Rotate", "ScaleS", "ScaleT"),
+        -980,
+        480,
+    )
+    link(uv, "", node, "UV")
+    link(time, "", node, "Time")
+    link(camera, "", node, "Camera")
+    link(world, "", node, "World")
+    link(normal, "", node, "Normal")
+    link(use_env, "", node, "UseEnv")
+    link(scroll_s, "", node, "ScrollS")
+    link(scroll_t, "", node, "ScrollT")
+    link(rotate, "", node, "Rotate")
+    link(scale_s, "", node, "ScaleS")
+    link(scale_t, "", node, "ScaleT")
+    return node
+
+
+def make_pickup(name, blend):
+    # Full bright. The flame material clips mid tones, which kills a glow
+    # that is a whole environment map rather than a hot core.
+    mat = new_material(name)
+    set_surface(mat, blend, unreal.MaterialShadingModel.MSM_UNLIT, False)
+    tex = albedo(mat, False, -520, 0)
+    link(pickup_coords(mat), "", tex, "Coordinates")
+    plug(tex, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    if blend == unreal.BlendMode.BLEND_TRANSLUCENT:
+        plug(tex, "A", unreal.MaterialProperty.MP_OPACITY)
+    finish(mat)
+
+
+def pickup_only():
+    make_pickup("M_PickupSolid", unreal.BlendMode.BLEND_OPAQUE)
+    make_pickup("M_PickupAdd", unreal.BlendMode.BLEND_ADDITIVE)
+    make_pickup("M_PickupAlpha", unreal.BlendMode.BLEND_TRANSLUCENT)
+    print("IMPORT pickup materials")
+
+
 def main():
     make_q3_lightmap()
     make_lit_vertex()
@@ -1661,6 +1737,8 @@ if __name__ == "__main__":
         mark_only()
     elif only == "door":
         door_only()
+    elif only == "pickup":
+        pickup_only()
     elif only == "fix":
         mark_only()
         door_only()

@@ -130,6 +130,20 @@ namespace
 		return Mid;
 	}
 
+	void SetPickup(UMaterialInstanceDynamic* Mid, bool bEnv, float ScrollS, float ScrollT, float Rotate, float Scale)
+	{
+		if (!Mid)
+		{
+			return;
+		}
+		Mid->SetScalarParameterValue(TEXT("UseEnv"), bEnv ? 1.f : 0.f);
+		Mid->SetScalarParameterValue(TEXT("ScrollS"), ScrollS);
+		Mid->SetScalarParameterValue(TEXT("ScrollT"), ScrollT);
+		Mid->SetScalarParameterValue(TEXT("Rotate"), Rotate);
+		Mid->SetScalarParameterValue(TEXT("ScaleS"), Scale);
+		Mid->SetScalarParameterValue(TEXT("ScaleT"), Scale);
+	}
+
 	UTexture2D* MakeModelTexture(UObject* Outer, int32 W, int32 H, const uint8* Rgba)
 	{
 		UTexture2D* Tex = MakeRgbaTexture(Outer, W, H, Rgba);
@@ -697,12 +711,37 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 			if (Tex)
 			{
 				ModelTextures.Add(Tex);
-				UMaterialInstanceDynamic* Mat = Part.bAdditive
-					? SpikeTex(this, TEXT("/Game/Spike/M_AddFlame.M_AddFlame"), Tex)
-					: SpikeTex(this, TEXT("/Game/Spike/M_Skin.M_Skin"), Tex);
+				/* Weapon flames keep the hot-core clip. A pickup stage is full
+				   bright, and an environment stage ignores the MD3 uv. */
+				const TCHAR* Path = TEXT("/Game/Spike/M_Skin.M_Skin");
+				if (Part.bAlpha)
+				{
+					Path = TEXT("/Game/Spike/M_PickupAlpha.M_PickupAlpha");
+				}
+				else if (Part.bUnlit && Part.bAdditive)
+				{
+					Path = TEXT("/Game/Spike/M_PickupAdd.M_PickupAdd");
+				}
+				else if (Part.bUnlit)
+				{
+					Path = TEXT("/Game/Spike/M_PickupSolid.M_PickupSolid");
+				}
+				else if (Part.bAdditive)
+				{
+					Path = TEXT("/Game/Spike/M_AddFlame.M_AddFlame");
+				}
+				UMaterialInstanceDynamic* Mat = SpikeTex(this, Path, Tex);
+				if (Part.bUnlit)
+				{
+					SetPickup(Mat, Part.bEnv, Part.ScrollS, Part.ScrollT, Part.Rotate, Part.UvScale);
+				}
+				if (!Mat)
+				{
+					UE_LOG(LogTemp, Warning, TEXT("ioq3 spike: material missing %s"), Path);
+				}
 				ModelMaterials.Add(Mat);
 				Part.Material = Mat;
-				if (Part.bAdditive)
+				if (Part.bAdditive || Part.bUnlit)
 				{
 					Part.ViewMaterial = Mat;
 				}
@@ -888,7 +927,7 @@ void ASpikeReceiver::PlaceWorldCopy(FSpikeMesh& Mesh, UProceduralMeshComponent* 
 	/* The view gun stays shadowless. A rocket's flame card is a huge disc,
 	   so a mesh with an additive part does not cast. The first-person body
 	   is hidden and still casts, or the player has no shadow. */
-	bool bCast = !IsSparkModel(Mesh.Name);
+	bool bCast = !IsSparkModel(Mesh.Name) && !Mesh.Name.Contains(TEXT("powerups/"));
 	if (bCast)
 	{
 		for (const FMeshPart& Part : Mesh.Parts)
@@ -1160,7 +1199,17 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 							FMeshPart Part;
 							Part.FirstIndex = (int32)ReadU32(P, End, Ok);
 							Part.NumIndices = (int32)ReadU32(P, End, Ok);
-							Part.bAdditive = ReadU32(P, End, Ok) != 0;
+							const uint32 PartFlags = ReadU32(P, End, Ok);
+							/* Only bit 0 is the flame blend. Scroll lives in the high bytes. */
+							Part.bAdditive = (PartFlags & 1u) != 0;
+							Part.bUnlit = (PartFlags & 2u) != 0;
+							Part.bEnv = (PartFlags & 4u) != 0;
+							Part.bAlpha = (PartFlags & 8u) != 0;
+							const uint32 ScaleN = (PartFlags >> 4) & 15u;
+							Part.UvScale = ScaleN == 0 ? 1.f : (float)ScaleN;
+							Part.ScrollS = (float)(int32)(int8)((PartFlags >> 8) & 255u) / 10.f;
+							Part.ScrollT = (float)(int32)(int8)((PartFlags >> 16) & 255u) / 10.f;
+							Part.Rotate = (float)((PartFlags >> 24) & 255u) * 2.f;
 							Part.TexW = (int32)ReadU16(P, End, Ok);
 							Part.TexH = (int32)ReadU16(P, End, Ok);
 							if (!Ok || Part.NumIndices < 3 || Part.TexW < 0 || Part.TexH < 0 || Part.TexW > 2048 || Part.TexH > 2048)

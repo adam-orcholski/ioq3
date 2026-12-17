@@ -31,9 +31,13 @@ layout as the vertex block, without st), then u16 width, u16 height, then
 width*height*4 RGBA bytes. extraFrames is the count after frame 0. Width
 0 means there is no albedo. When the model has more than one surface, a
 part list follows that albedo: u16 count, u16 unused, then count records
-of u32 firstIndex, u32 numIndices, u32 flags (1 means additive), u16 width,
-u16 height, and that many RGBA bytes. Width 0 uses the mesh albedo. An
-older picture stops after the indices.
+of u32 firstIndex, u32 numIndices, u32 flags, u16 width, u16 height,
+and that many RGBA bytes. Bit 0 of flags is additive. Bit 1 is full
+bright. Bit 2 samples a sphere map. Bit 3 is an alpha overlay. Bits
+4-7 are a UV scale, and 0 means 1. Bits 8-15 and 16-23 are signed
+scroll speeds in tenths per second. Bits 24-31 are rotate degrees per
+second divided by 2. Width 0 uses the mesh albedo. An older picture
+stops after the indices.
 
 A frame may continue after the lights with u16 effect count, then that
 many 40-byte records: u16 kind, u16 unused, four color bytes, f32 radius,
@@ -85,7 +89,7 @@ typedef struct ueVertex_s {
 typedef struct ueMeshPart_s {
 	int		firstIndex;
 	int		numIndices;
-	int		additive;	/* 1: blendfunc add. The body stays opaque. */
+	int		additive;	/* Bit 0 is blendfunc add. Higher bits are pickup stages. */
 	int		texW;
 	int		texH;
 	unsigned char	*rgba;

@@ -204,7 +204,8 @@ unsigned char *UE_PackMesh( const ueMesh_t *mesh, int *outLen ) {
 				w += 4;
 				UE_PutU32( w, (unsigned)part->numIndices );
 				w += 4;
-				UE_PutU32( w, part->additive ? 1u : 0u );
+				/* Bit 0 is the additive blend. Pickup stages keep the rest. */
+				UE_PutU32( w, (unsigned)part->additive );
 				w += 4;
 				UE_PutU16( w, texBytes > 0 ? (unsigned)part->texW : 0 );
 				UE_PutU16( w + 2, texBytes > 0 ? (unsigned)part->texH : 0 );
