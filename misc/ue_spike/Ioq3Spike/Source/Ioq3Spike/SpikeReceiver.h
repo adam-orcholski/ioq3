@@ -216,6 +216,9 @@ private:
 	void ApplySurfaceMaterial(UProceduralMeshComponent* Comp, const FSpikeMesh& Mesh, UMaterialInterface* Override, bool bView);
 	UMaterialInterface* ShellMaterial(int32 Handle, int32 Kind);
 	void ShowShell(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, const FSpikeEnt& Ent, int32& CacheFrame, int32& CacheOld, float& CacheLerp, bool& bPushed, bool bView);
+	/* One-frame hit models send 1000+row in Frame and the row count in OldFrame. */
+	void ShowAnimCrossfade(UProceduralMeshComponent* Comp, const FSpikeMesh& Mesh, const FSpikeEnt& Ent);
+	void RememberAtlas(int32 Handle, int32 W, int32 H, const uint8* Rgba);
 	void ApplyFrame();
 	void DressPorter(ULevel* Level);
 	void ApplyFog();
@@ -351,6 +354,18 @@ private:
 
 	UPROPERTY()
 	TArray<TObjectPtr<UTexture2D>> Images;
+
+	/* Square animMap rows, kept so a rail ring can crossfade without a new packet. */
+	TArray<TArray<uint8>> ImagePixels;
+	TArray<int32> ImagePixelsW;
+	TArray<int32> ImagePixelsH;
+	struct FAnimCache
+	{
+		int32 Key = -1;
+		UTexture2D* Tex = nullptr;
+		UMaterialInterface* Mat = nullptr;
+	};
+	TMap<UProceduralMeshComponent*, FAnimCache> AnimCache;
 
 	UPROPERTY()
 	TArray<TObjectPtr<UTexture2D>> ModelTextures;

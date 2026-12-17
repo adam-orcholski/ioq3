@@ -90,6 +90,9 @@ typedef struct ueShader_s {
 	int		w;
 	int		h;
 	byte		*rgba;
+	/* Blend animMap, stacked as square rows in rgba. 0 means one image. */
+	int		animFrames;
+	float		animSpeed;
 } ueShader_t;
 
 typedef struct ueQuad_s {
@@ -1079,6 +1082,166 @@ static qboolean UE_FindShaderImage( const char *shaderName, char *image, int ima
 	return qfalse;
 }
 
+static byte *UE_LoadImageFile( const char *name, int *w, int *h );
+static float UE_Atof( const char *s );
+
+static int UE_ImageToken( const char *tok ) {
+	return tok && tok[0] && tok[0] != '{' && tok[0] != '}'
+		&& ( strchr( tok, '/' ) || strchr( tok, '.' ) );
+}
+
+/* railExplosion is an animMap crossfade. The ring shape is the texture
+   alpha, so the first frame alone is a solid card. Stack the frames. */
+static int UE_LoadBlendAnim( ueShader_t *shader ) {
+	const char *p;
+	const char *end;
+	char tok[128];
+	char name[128];
+	char paths[8][MAX_QPATH];
+	byte *pics[8];
+	byte *atlas;
+	int count = 0;
+	int blend = -1;
+	int matched = 0;
+	int w0 = 0;
+	int h0 = 0;
+	int i;
+	int bytes;
+	float speed = 0.0f;
+	if ( !shader || !shader->name[0] ) {
+		return 0;
+	}
+	UE_LoadShaderScripts();
+	if ( !ue_shaderText ) {
+		return 0;
+	}
+	p = ue_shaderText;
+	end = ue_shaderText + ue_shaderTextLen;
+	while ( p < end && !matched ) {
+		int depth;
+		p = UE_Lex( p, end, tok, sizeof( tok ) );
+		if ( !tok[0] ) {
+			break;
+		}
+		if ( tok[0] == '{' || tok[0] == '}' ) {
+			continue;
+		}
+		Q_strncpyz( name, tok, sizeof( name ) );
+		p = UE_Lex( p, end, tok, sizeof( tok ) );
+		if ( tok[0] != '{' ) {
+			continue;
+		}
+		depth = 1;
+		if ( Q_stricmp( name, shader->name ) ) {
+			while ( p < end && depth > 0 ) {
+				p = UE_Lex( p, end, tok, sizeof( tok ) );
+				if ( !tok[0] ) {
+					break;
+				}
+				if ( tok[0] == '{' ) {
+					depth++;
+				} else if ( tok[0] == '}' ) {
+					depth--;
+				}
+			}
+			continue;
+		}
+		matched = 1;
+		while ( p < end && depth > 0 ) {
+			p = UE_Lex( p, end, tok, sizeof( tok ) );
+			if ( !tok[0] ) {
+				break;
+			}
+			if ( tok[0] == '{' ) {
+				depth++;
+				continue;
+			}
+			if ( tok[0] == '}' ) {
+				depth--;
+				continue;
+			}
+			if ( !Q_stricmp( tok, "animMap" ) && count == 0 ) {
+				p = UE_Lex( p, end, tok, sizeof( tok ) );
+				speed = UE_Atof( tok );
+				while ( count < 8 ) {
+					const char *save = p;
+					p = UE_Lex( p, end, tok, sizeof( tok ) );
+					if ( !UE_ImageToken( tok ) ) {
+						p = save;
+						break;
+					}
+					Q_strncpyz( paths[count], tok, sizeof( paths[0] ) );
+					count++;
+				}
+			} else if ( blend < 0 && ( !Q_stricmp( tok, "blendfunc" ) || !Q_stricmp( tok, "blendFunc" ) ) ) {
+				p = UE_Lex( p, end, tok, sizeof( tok ) );
+				if ( !Q_stricmp( tok, "blend" ) || !Q_stricmp( tok, "GL_SRC_ALPHA" ) ) {
+					blend = 1;
+				} else {
+					blend = 0;
+				}
+			}
+		}
+	}
+	if ( !matched || blend != 1 || count < 2 || speed <= 0.0f ) {
+		return 0;
+	}
+	memset( pics, 0, sizeof( pics ) );
+	for ( i = 0; i < count; i++ ) {
+		int w = 0;
+		int h = 0;
+		byte *pic = UE_LoadImageFile( paths[i], &w, &h );
+		if ( i == 0 ) {
+			if ( !pic || w < 1 || h < 1 ) {
+				if ( pic ) {
+					ri.Free( pic );
+				}
+				return 0;
+			}
+			w0 = w;
+			h0 = h;
+			pics[i] = pic;
+			continue;
+		}
+		if ( !pic || w != w0 || h != h0 ) {
+			int n;
+			if ( pic ) {
+				ri.Free( pic );
+			}
+			/* gfx/colors/black is a jpeg, not the ring size. A clear frame
+			   fades the ring out instead of covering it with a black card. */
+			pic = (byte *)ri.Malloc( (size_t)w0 * (size_t)h0 * 4 );
+			if ( !pic ) {
+				for ( n = 0; n < i; n++ ) {
+					ri.Free( pics[n] );
+				}
+				return 0;
+			}
+			memset( pic, 0, (size_t)w0 * (size_t)h0 * 4 );
+		}
+		pics[i] = pic;
+	}
+	bytes = w0 * h0 * 4;
+	atlas = (byte *)ri.Malloc( (size_t)bytes * (size_t)count );
+	if ( !atlas ) {
+		for ( i = 0; i < count; i++ ) {
+			ri.Free( pics[i] );
+		}
+		return 0;
+	}
+	for ( i = 0; i < count; i++ ) {
+		memcpy( atlas + (size_t)bytes * (size_t)i, pics[i], (size_t)bytes );
+		ri.Free( pics[i] );
+	}
+	shader->rgba = atlas;
+	shader->w = w0;
+	shader->h = h0 * count;
+	shader->animFrames = count;
+	shader->animSpeed = speed;
+	shader->missing = qfalse;
+	return 1;
+}
+
 static byte *UE_LoadOne( const char *path, int *w, int *h ) {
 	byte *pic = NULL;
 	const char *ext = COM_GetExtension( path );
@@ -1155,6 +1318,11 @@ static void UE_LoadShader( ueShader_t *shader ) {
 	shader->loaded = qtrue;
 	if ( !Q_stricmp( shader->name, "white" ) || !Q_stricmp( shader->name, "$whiteimage" ) ) {
 		UE_MakeWhite( shader );
+		return;
+	}
+	if ( UE_LoadBlendAnim( shader ) ) {
+		ri.Printf( PRINT_ALL, "unreal picture: anim %s %d frames %dx%d\n",
+			shader->name, shader->animFrames, shader->w, shader->h / shader->animFrames );
 		return;
 	}
 	if ( UE_FindShaderImage( shader->name, image, sizeof( image ), &whiteOnly ) ) {
@@ -1327,6 +1495,11 @@ static void UE_SetColor( const float *rgba ) {
 static void UE_AddQuad( float x, float y, float w, float h, float s1, float t1, float s2, float t2, unsigned handle ) {
 	ueQuad_t *q;
 	if ( w == 0.0f || h == 0.0f || ue_numQuads >= UE_MAX_QUADS || handle == 0 ) {
+		return;
+	}
+	/* levelShotDetail is a multiply grain over the map photo. A translucent
+	   draw of that texture replaces the photo with noise. */
+	if ( handle <= (unsigned)ue_numShaders && !Q_stricmp( ue_shaders[handle - 1].name, "levelShotDetail" ) ) {
 		return;
 	}
 	q = &ue_quads[ue_numQuads++];
@@ -2664,6 +2837,10 @@ static void UE_PushFx( ueFrame_t *frame, int kind, const refEntity_t *ent ) {
 	fx->rotation = ent->rotation;
 	VectorCopy( ent->origin, fx->origin );
 	VectorCopy( ent->oldorigin, fx->end );
+	if ( kind == UE_FX_RAIL && fx->radius <= 0.0f ) {
+		/* r_railCoreWidth. The picture draws a camera-facing ribbon of this half-width. */
+		fx->radius = 6.0f;
+	}
 	if ( kind == UE_FX_LIGHTNING && ent->frame > 0 ) {
 		fx->radius = (float)ent->frame * 0.5f;
 	}
@@ -2707,14 +2884,7 @@ static void UE_RenderScene( const refdef_t *fd ) {
 			UE_PushFx( &frame, kind, ent );
 		}
 	}
-	for ( i = 0; i < ue_numScene; i++ ) {
-		const refEntity_t *ent = &ue_scene[i];
-		if ( ent->reType != RT_SPRITE && ent->reType != RT_RAIL_RINGS ) {
-			continue;
-		}
-		UE_PushFx( &frame, UE_SpriteKind( UE_ShaderName( ent->customShader ) ), ent );
-	}
-	/* Marks after beams and sprites, so a rail is not crowded out of the fx list. */
+	/* Marks before the spiral, so a long rail keeps its burn. */
 	for ( i = 0; i < ue_numMarks && frame.numFx < UE_SPIKE_MAX_FX; i++ ) {
 		ueFx_t *fx = &frame.fx[frame.numFx++];
 		const ueMark_t *mark = &ue_marks[i];
@@ -2732,6 +2902,20 @@ static void UE_RenderScene( const refdef_t *fd ) {
 		}
 		VectorCopy( mark->origin, fx->origin );
 		VectorCopy( mark->end, fx->end );
+	}
+	for ( i = 0; i < ue_numScene; i++ ) {
+		const refEntity_t *ent = &ue_scene[i];
+		if ( ent->reType != RT_SPRITE && ent->reType != RT_RAIL_RINGS ) {
+			continue;
+		}
+		{
+			int before = frame.numFx;
+			UE_PushFx( &frame, UE_SpriteKind( UE_ShaderName( ent->customShader ) ), ent );
+			/* railDisc spins the ring. The sprite's own rotation is 0. */
+			if ( frame.numFx > before && UE_Has( UE_ShaderName( ent->customShader ), "railDisc" ) ) {
+				frame.fx[frame.numFx - 1].rotation = -30.0f * ( fd->time / 1000.0f );
+			}
+		}
 	}
 	for ( i = 0; i < ue_numScene && frame.numEnts < UE_SPIKE_MAX_ENTS; i++ ) {
 		const refEntity_t *ent = &ue_scene[i];
@@ -2766,6 +2950,29 @@ static void UE_RenderScene( const refdef_t *fd ) {
 		dst->shader = (int)ent->customShader;
 		dst->skin = UE_SkinKindOf( (int)ent->customSkin );
 		dst->shell = UE_ShellKind( UE_ShaderName( ent->customShader ) );
+		/* A one-frame hit model plays its blend animMap in frame and backlerp.
+		   1000 + index is the row. oldframe is the row count. A posed model keeps its frames. */
+		if ( dst->shell == 0 && ent->customShader >= 1 && model->mesh.animFrames <= 1 ) {
+			ueShader_t *sh = &ue_shaders[ent->customShader - 1];
+			double age;
+			double pos;
+			int index;
+			UE_EnsureImage( (int)ent->customShader );
+			if ( sh->animFrames >= 2 && sh->animSpeed > 0.0f ) {
+				age = fd->time / 1000.0 - ent->shaderTime;
+				if ( age < 0.0 ) {
+					age = 0.0;
+				}
+				pos = age * sh->animSpeed;
+				index = (int)pos;
+				while ( index >= sh->animFrames ) {
+					index -= sh->animFrames;
+				}
+				dst->frame = 1000 + index;
+				dst->oldframe = sh->animFrames;
+				dst->backlerp = (float)( pos - (int)pos );
+			}
+		}
 	}
 	for ( i = 0; i < frame.numEnts; i++ ) {
 		UE_EnsureImage( frame.ents[i].shader );

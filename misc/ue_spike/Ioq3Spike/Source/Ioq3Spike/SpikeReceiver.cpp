@@ -254,6 +254,81 @@ namespace
 			Indices.Add(Base + 4 + Next);
 		}
 	}
+
+	void UpdateRgbaTexture(UTexture2D* Tex, int32 W, int32 H, const uint8* Rgba)
+	{
+		if (!Tex || !Rgba || W < 1 || H < 1)
+		{
+			return;
+		}
+		FTexturePlatformData* Platform = Tex->GetPlatformData();
+		if (!Platform || Platform->Mips.Num() < 1)
+		{
+			return;
+		}
+		uint8* Dst = static_cast<uint8*>(Platform->Mips[0].BulkData.Lock(LOCK_READ_WRITE));
+		const int32 N = W * H;
+		for (int32 i = 0; i < N; i++)
+		{
+			Dst[i * 4 + 0] = Rgba[i * 4 + 2];
+			Dst[i * 4 + 1] = Rgba[i * 4 + 1];
+			Dst[i * 4 + 2] = Rgba[i * 4 + 0];
+			Dst[i * 4 + 3] = Rgba[i * 4 + 3];
+		}
+		Platform->Mips[0].BulkData.Unlock();
+		Tex->UpdateResource();
+	}
+
+	/* Camera-facing rail core. Stock draws a ribbon of half-width 6, tiled
+	   once per 256 units, scrolling toward the hit. The fade is already in RGB. */
+	void AddRailRibbon(TArray<FVector>& Verts, TArray<int32>& Indices, TArray<FLinearColor>& Colors, TArray<FVector2D>& UVs, const FVector& Muzzle, const FVector& Impact, const FVector& Cam, float HalfWidth, const FLinearColor& Color, float Time)
+	{
+		const FVector Start = Impact;
+		const FVector Finish = Muzzle;
+		const float LenCm = FVector::Dist(Start, Finish);
+		if (LenCm < 1.f || HalfWidth < 0.1f)
+		{
+			return;
+		}
+		FVector Side = FVector::CrossProduct((Start - Cam).GetSafeNormal(), (Finish - Cam).GetSafeNormal()).GetSafeNormal();
+		if (Side.IsNearlyZero())
+		{
+			const FVector Dir = (Finish - Start).GetSafeNormal();
+			Side = FVector::CrossProduct(Dir, FVector::UpVector).GetSafeNormal();
+			if (Side.IsNearlyZero())
+			{
+				Side = FVector::RightVector;
+			}
+		}
+		const float Tiles = (LenCm / 2.54f) / 256.f;
+		const float Scroll = -Time;
+		FLinearColor Dim = Color;
+		Dim.R *= 0.25f;
+		Dim.G *= 0.25f;
+		Dim.B *= 0.25f;
+		Dim.A = 1.f;
+		FLinearColor Full = Color;
+		Full.A = 1.f;
+		const int32 Base = Verts.Num();
+		Verts.Add(Start + Side * HalfWidth);
+		Verts.Add(Start - Side * HalfWidth);
+		Verts.Add(Finish + Side * HalfWidth);
+		Verts.Add(Finish - Side * HalfWidth);
+		Colors.Add(Dim);
+		Colors.Add(Full);
+		Colors.Add(Full);
+		Colors.Add(Full);
+		UVs.Add(FVector2D(Scroll, 0.f));
+		UVs.Add(FVector2D(Scroll, 1.f));
+		UVs.Add(FVector2D(Tiles + Scroll, 0.f));
+		UVs.Add(FVector2D(Tiles + Scroll, 1.f));
+		Indices.Add(Base + 0);
+		Indices.Add(Base + 1);
+		Indices.Add(Base + 2);
+		Indices.Add(Base + 2);
+		Indices.Add(Base + 1);
+		Indices.Add(Base + 3);
+	}
 }
 
 ASpikeReceiver::ASpikeReceiver()
@@ -663,13 +738,16 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 {
 	if (Mesh.ViewComponent)
 	{
+		AnimCache.Remove(Mesh.ViewComponent);
 		Mesh.ViewComponent->DestroyComponent();
 		Mesh.ViewComponent = nullptr;
 	}
+	AnimCache.Remove(Mesh.Component);
 	for (FViewShell& Shell : Mesh.ViewShells)
 	{
 		if (Shell.Component)
 		{
+			AnimCache.Remove(Shell.Component);
 			Shell.Component->DestroyComponent();
 		}
 	}
@@ -678,6 +756,7 @@ void ASpikeReceiver::BuildMesh(FSpikeMesh& Mesh)
 	{
 		if (Copy.Component)
 		{
+			AnimCache.Remove(Copy.Component);
 			Copy.Component->DestroyComponent();
 		}
 	}
@@ -953,6 +1032,131 @@ UProceduralMeshComponent* ASpikeReceiver::EnsureWorldCopy(FSpikeMesh& Mesh, int3
 	return Mesh.Copies[Slot].Component;
 }
 
+void ASpikeReceiver::RememberAtlas(int32 Handle, int32 W, int32 H, const uint8* Rgba)
+{
+	if (!Rgba || Handle < 1 || W < 1 || H < W || H % W != 0 || W > 256)
+	{
+		return;
+	}
+	const int32 Rows = H / W;
+	if (Rows < 2 || Rows > 8)
+	{
+		return;
+	}
+	if (ImagePixels.Num() <= Handle)
+	{
+		ImagePixels.SetNum(Handle + 1);
+		ImagePixelsW.SetNum(Handle + 1);
+		ImagePixelsH.SetNum(Handle + 1);
+	}
+	ImagePixels[Handle].SetNum(W * H * 4);
+	FMemory::Memcpy(ImagePixels[Handle].GetData(), Rgba, (SIZE_T)W * (SIZE_T)H * 4);
+	ImagePixelsW[Handle] = W;
+	ImagePixelsH[Handle] = H;
+}
+
+void ASpikeReceiver::ShowAnimCrossfade(UProceduralMeshComponent* Comp, const FSpikeMesh& Mesh, const FSpikeEnt& Ent)
+{
+	if (!Comp || Ent.Shader < 1 || !ImagePixels.IsValidIndex(Ent.Shader))
+	{
+		return;
+	}
+	const int32 Count = Ent.OldFrame;
+	const int32 W = ImagePixelsW[Ent.Shader];
+	const int32 H = ImagePixelsH[Ent.Shader];
+	const TArray<uint8>& Src = ImagePixels[Ent.Shader];
+	if (Count < 2 || W < 1 || H != W * Count || Src.Num() != W * H * 4)
+	{
+		return;
+	}
+	int32 Index = Ent.Frame - 1000;
+	if (Index < 0)
+	{
+		Index = 0;
+	}
+	if (Index >= Count)
+	{
+		Index = Count - 1;
+	}
+	const int32 Next = FMath::Min(Index + 1, Count - 1);
+	const float Frac = FMath::Clamp(Ent.Backlerp, 0.f, 0.999f);
+	const int32 Key = Index * 32 + (int32)(Frac * 31.f);
+	FAnimCache& Cache = AnimCache.FindOrAdd(Comp);
+	if (Cache.Key != Key || !Cache.Tex)
+	{
+		TArray<uint8> Out;
+		Out.SetNumZeroed(W * W * 4);
+		const int32 FrameBytes = W * W * 4;
+		const uint8* A = Src.GetData() + Index * FrameBytes;
+		const uint8* B = Src.GetData() + Next * FrameBytes;
+		const float Keep = 1.f - Frac;
+		for (int32 i = 0; i < W * W; i++)
+		{
+			const float A0 = (A[i * 4 + 3] / 255.f) * Keep;
+			const float A1 = (B[i * 4 + 3] / 255.f) * Frac;
+			const float Cover = A0 + A1 * (1.f - A0);
+			uint8 R = 0;
+			uint8 G = 0;
+			uint8 Bc = 0;
+			uint8 Ao = 0;
+			if (Cover > 0.001f)
+			{
+				const float Inv = 1.f / Cover;
+				R = (uint8)FMath::Clamp((A[i * 4 + 0] / 255.f * A0 + B[i * 4 + 0] / 255.f * A1 * (1.f - A0)) * Inv * 255.f, 0.f, 255.f);
+				G = (uint8)FMath::Clamp((A[i * 4 + 1] / 255.f * A0 + B[i * 4 + 1] / 255.f * A1 * (1.f - A0)) * Inv * 255.f, 0.f, 255.f);
+				Bc = (uint8)FMath::Clamp((A[i * 4 + 2] / 255.f * A0 + B[i * 4 + 2] / 255.f * A1 * (1.f - A0)) * Inv * 255.f, 0.f, 255.f);
+				Ao = (uint8)FMath::Clamp(Cover * 255.f, 0.f, 255.f);
+			}
+			Out[i * 4 + 0] = R;
+			Out[i * 4 + 1] = G;
+			Out[i * 4 + 2] = Bc;
+			Out[i * 4 + 3] = Ao;
+		}
+		if (!Cache.Tex)
+		{
+			Cache.Tex = MakeRgbaTexture(this, W, W, Out.GetData());
+			if (Cache.Tex)
+			{
+				ModelTextures.Add(Cache.Tex);
+			}
+		}
+		else
+		{
+			UpdateRgbaTexture(Cache.Tex, W, W, Out.GetData());
+		}
+		if (Cache.Tex && !Cache.Mat)
+		{
+			Cache.Mat = SpikeTex(this, TEXT("/Game/Spike/M_FxTexBlend.M_FxTexBlend"), Cache.Tex);
+			if (Cache.Mat)
+			{
+				ModelMaterials.Add(Cache.Mat);
+			}
+		}
+		Cache.Key = Key;
+		static bool bLoggedRing = false;
+		if (!bLoggedRing)
+		{
+			bLoggedRing = true;
+			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: anim crossfade %s frame %d/%d"), *Mesh.Name, Index, Count);
+		}
+	}
+	if (Cache.Mat)
+	{
+		Comp->SetMaterial(0, Cache.Mat);
+	}
+	if (Mesh.Parts.Num() == 0)
+	{
+		const FProcMeshSection* Section = Comp->GetProcMeshSection(0);
+		if (Section && Section->ProcVertexBuffer.Num() == Mesh.Vertices.Num())
+		{
+			TArray<FLinearColor> White;
+			TArray<FProcMeshTangent> Tangents;
+			White.Init(FLinearColor::White, Mesh.Vertices.Num());
+			Comp->UpdateMeshSection_LinearColor(0, Mesh.Vertices, Mesh.Normals, Mesh.UVs, White, Tangents);
+		}
+	}
+}
+
 void ASpikeReceiver::PlaceWorldCopy(FSpikeMesh& Mesh, UProceduralMeshComponent* Comp, const FSpikeEnt& Ent, int32& CacheFrame, int32& CacheOld, float& CacheLerp)
 {
 	if (!Comp)
@@ -1017,6 +1221,10 @@ void ASpikeReceiver::PlaceWorldCopy(FSpikeMesh& Mesh, UProceduralMeshComponent* 
 		}
 	}
 	PoseComponent(Mesh, Comp, Ent.Frame, Ent.OldFrame, Ent.Backlerp, CacheFrame, CacheOld, CacheLerp, 0.f);
+	if (Ent.Frame >= 1000 && Ent.OldFrame >= 2 && Mesh.NumAnimFrames < 2)
+	{
+		ShowAnimCrossfade(Comp, Mesh, Ent);
+	}
 }
 
 void ASpikeReceiver::ApplySurfaceMaterial(UProceduralMeshComponent* Comp, const FSpikeMesh& Mesh, UMaterialInterface* Override, bool bView)
@@ -1563,6 +1771,7 @@ void ASpikeReceiver::Consume(const uint8* Data, int32 Len)
 			Images.SetNum((int32)Handle + 1);
 		}
 		Images[Handle] = Tex;
+		RememberAtlas((int32)Handle, (int32)W, (int32)H, P);
 		if (Handle >= 3000)
 		{
 			if (!bLoggedCinematic)
@@ -1921,6 +2130,21 @@ void ASpikeReceiver::ApplyFx()
 				const FVector Mid = (One.Origin + One.End) * 0.5f + Side * Wobble;
 				AddTube(Verts, Indices, Colors, UVs, One.Origin, Mid, One.Radius, One.Color);
 				AddTube(Verts, Indices, Colors, UVs, Mid, One.End, One.Radius * 0.65f, One.Color);
+			}
+			else if (One.Kind == FxRail)
+			{
+				if (One.Image > 0 && Images.IsValidIndex(One.Image) && Images[One.Image])
+				{
+					UTexture2D* Core = Images[One.Image];
+					if (Core->AddressX != TA_Wrap || Core->AddressY != TA_Wrap)
+					{
+						Core->AddressX = TA_Wrap;
+						Core->AddressY = TA_Wrap;
+						Core->UpdateResource();
+					}
+				}
+				const float Time = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
+				AddRailRibbon(Verts, Indices, Colors, UVs, One.Origin, One.End, CamOrigin, One.Radius, One.Color, Time);
 			}
 			else
 			{
@@ -3972,7 +4196,7 @@ void ASpikeReceiver::Tick(float DeltaSeconds)
 	}
 	Poll();
 	UpdatePorterLevel();
-	if (bPorterReady)
+	if (bPorterReady || Quads.Num() > 0)
 	{
 		WriteViewportStill();
 	}
