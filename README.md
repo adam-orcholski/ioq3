@@ -69,7 +69,7 @@ your project. We're looking forward to hearing about it.
 
 ## Unreal picture
 
-This branch keeps [ioquake3](https://github.com/ioquake/ioq3) as the game. A second program, `misc/ue_spike/Ioq3Spike`, draws the view in Unreal Engine 5.9. ioquake3 still runs the match. The picture is Windows only. The idea is in `UE_REBUILD_PLAN.md`. The steps and the checked details are in `UE_REBUILD_IMPL.md`.
+This branch keeps [ioquake3](https://github.com/ioquake/ioq3) as the game. A second program, `misc/ue_spike/Ioq3Spike`, draws the view in Unreal Engine 5.9. ioquake3 still runs the match. The picture is Windows only. The idea is in `UE_REBUILD_PLAN.md`. The steps and the checked details are in `UE_REBUILD_IMPL.md`. The from-scratch model brief is in `UE_REBUILD_REMAKE.md`.
 
 You need a legal copy of Quake III Arena. The pk3 files are not in this repo. Maps you import into Unreal are retail data. Leave them out of git. `Content/Porter` is already ignored.
 
@@ -130,6 +130,15 @@ build-spike\Release\ioquake3.exe +set fs_basepath "%Q3%" +set fs_homepath "%TEMP
 ```
 
 `fs_basepath` is the folder that contains `baseq3`, not `baseq3` itself. Run this exe from `build-spike\Release`. It finds `Ioq3Spike.uproject` two folders above itself. Start ioquake3 only. It opens the Unreal window, hides its own window, and connects to `127.0.0.1:27971`. Click the Unreal window and play there. This build leaves sound off.
+
+`ue_picture` chooses the picture. It applies when the picture starts. `import` is the default: the porter levels under `/Game/Porter`, built from your `pak0`. `remake` loads `/Game/Remake` instead. Those are the modern maps and models made for this project. A remake map that is not built yet leaves the imported shell off. An imported model stays until a mesh exists under `/Game/Remake/Models`.
+
+```
++set ue_picture import
++set ue_picture remake
+```
+
+The client log prints `unreal picture mode import` or `unreal picture mode remake`. The picture log prints `ioq3 spike: picture mode` with the same word.
 
 The client log should contain `unreal picture launched`. After the level streams in, `Ioq3Spike.log` contains `porter level q3dm1 shown`. The log paths are `%TEMP%\ioq3-spike\home-default\baseq3\qconsole.log` and `misc\ue_spike\Ioq3Spike\Saved\Logs\Ioq3Spike.log`.
 

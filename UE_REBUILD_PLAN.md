@@ -2,7 +2,7 @@
 
 Date: 13 December 2026. Target engine: Unreal Engine 5.9, released 10 December 2026. It is the last planned major UE5 release. UE6 drops Blueprints and the Actor gameplay framework. This rebuild should use UE as a renderer and content host, and keep gameplay in ioquake3, so that UE6 change does not swallow the project.
 
-This document is the idea: scope, architecture, and what each phase is for. It does not change the engine. The checked steps, commands, and counts are in [UE_REBUILD_IMPL.md](UE_REBUILD_IMPL.md). Install and run the picture from [README.md](README.md#unreal-picture).
+This document is the idea: scope, architecture, and what each phase is for. It does not change the engine. The checked steps, commands, and counts are in [UE_REBUILD_IMPL.md](UE_REBUILD_IMPL.md). The from-scratch model brief is in [UE_REBUILD_REMAKE.md](UE_REBUILD_REMAKE.md). Install and run the picture from [README.md](README.md#unreal-picture).
 
 ## How it works
 
@@ -230,17 +230,17 @@ Rules for the first rebuild:
 - A free redesign of a layout is a new game. It is out of this scope.
 - Every converted map needs a alignment pass: load the BSP in ioquake3 and the level in UE, draw the BSP triangles as a debug overlay, and list the places they diverge.
 
-Player hit detection is a box, not the mesh. Rebuilt character meshes can be higher resolution. They still have to read as filling that box at the poses `animation.cfg` uses. Feet in the floor and guns floating off `tag_weapon` are the usual failures. Weapon and torso placement can keep using the origins `cgame` already submits, so the UE skeleton does not have to reproduce tags for attachment. The mesh only has to look right at that origin.
+Player hit detection is a box, not the mesh. The box stays the one in `bg_public.h`, so gameplay does not change. The visible mesh may be larger or smaller than that box, the same way stock models already are. A gun that misses `tag_weapon` is still a placement failure. Weapon and torso placement can keep using the origins `cgame` already submits, so the UE skeleton does not have to reproduce tags for attachment. The mesh only has to look right at that origin. The Sarge numbers are in [UE_REBUILD_REMAKE.md](UE_REBUILD_REMAKE.md).
 
 ## Models
 
-Two depths. Both are real options. They should not be mixed inside one map without a reason.
+Two depths. Both are real options. They should not be mixed inside one map without a reason. The running picture chooses with `ue_picture`: `import` or `remake`. The paths and the launch flag are in [UE_REBUILD_REMAKE.md](UE_REBUILD_REMAKE.md).
 
 **Convert.** Tessellate MD3 frames into glTF. Play them as morph targets or a vertex-animation texture. Materials come from the `.skin` files. This keeps every stock pose, including the odd ones, and it is mostly a tool. It will look like a 1999 mesh under modern lights. Nanite does not take morph targets. These meshes stay non-Nanite. Stock MD3s are small enough that this is fine.
 
 **Rebuild.** New topology, UVs, and textures, bound to a skeleton, with the MD3 used as the reference for proportions and for each animation range. UE 5.9 can keep quads on skeletal meshes through import and export, which helps the authoring loop. Nanite can draw skeletal meshes in 5.x. This is the actual remaster. It is character-art time: on the order of a few days per player if the brief is "same silhouette, new surface," and longer if clothing and faces are redesigned. Twenty-five models at a few days each is a few person-months before weapons and items.
 
-A from-scratch model can ship. A cleaner model of Sarge, Visor, the railgun, or the rocket launcher is still id's design. MD3 frames exported from `pak0` are id's animation. A new clip on a new rig is the project's. Phase 7 is where that line is drawn for what a download may contain.
+A from-scratch model can ship. A cleaner model of Sarge, Visor, the railgun, or the rocket launcher is still id's design. MD3 frames exported from `pak0` are id's animation. A new clip on a new rig is the project's. Phase 7 is where that line is drawn for what a download may contain. The Sarge brief, including the open choices, is in [UE_REBUILD_REMAKE.md](UE_REBUILD_REMAKE.md).
 
 Weapons, projectiles, and pickups should be converted first. They are rigid or have a handful of frames. Rebuild the ones that sit against the camera (the view weapon) before the ones on the floor. The view weapon uses `RF_DEPTHHACK` and `RF_FIRST_PERSON`. In UE that is a foreground primitive with a clamped depth and a render pass that does not collide with the world camera's near plane. Do not add a world-position offset to that gun. `RF_THIRD_PERSON` hides the body only in the eye view. The same flag still draws it in mirrors. Honor that when a mirror exists. The first-person body can stay hidden while still casting, so the view weapon does not lose the player's shadow.
 
@@ -363,7 +363,7 @@ Ornaments are not part of that shell. Statues, skulls, torches, banners, lamp fl
 
 Maps, lighting, and effects are Unreal work. Materials, decals, wear, and Nanite surface detail sit on the structural faces. An AI texture or a Megascans or Fab surface goes straight onto those materials. Rails, plasma, smoke, shells, and the other effects are replaced outright, still spawned at the origin, radius, and color the client already sent. A showcase map can look modern with the editor alone. Blender does not become part of the game either way. The BSP and the clip stay in ioquake3.
 
-Players and the view weapon are the meshes that want a DCC. Unreal can paint them, skin a simple mesh, and play the frames the client already sends. Sculpt, retopology, UVs, and weights come out better in Blender, then import as glTF. An AI mesh can skip Blender when the file is already a usable glTF. A person still checks that the player fills the 56-unit box and that the gun sits on `tag_weapon`.
+Players and the view weapon are the meshes that want a DCC. Unreal can paint them, skin a simple mesh, and play the frames the client already sends. Sculpt, retopology, UVs, and weights come out better in Blender, then import as glTF. An AI mesh can skip Blender when the file is already a usable glTF. A person still checks that the gun sits on `tag_weapon`. The hit box stays the stock box. The mesh may be larger or smaller than that box.
 
 What gets rebuilt:
 

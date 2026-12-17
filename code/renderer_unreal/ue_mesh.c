@@ -29,7 +29,8 @@ static int UE_AddVert( ueMesh_t *mesh, const ueVertex_t *v ) {
 		ueVertex_t *grown = (ueVertex_t *)realloc( mesh->verts, (size_t)cap * sizeof( ueVertex_t ) );
 		float *st = (float *)realloc( mesh->lightSt, (size_t)cap * 2 * sizeof( float ) );
 		int *page = (int *)realloc( mesh->lightPage, (size_t)cap * sizeof( int ) );
-		if ( !grown || !st || !page ) {
+		unsigned char *color = (unsigned char *)realloc( mesh->color, (size_t)cap * 4 );
+		if ( !grown || !st || !page || !color ) {
 			if ( grown ) {
 				mesh->verts = grown;
 			}
@@ -39,18 +40,26 @@ static int UE_AddVert( ueMesh_t *mesh, const ueVertex_t *v ) {
 			if ( page ) {
 				mesh->lightPage = page;
 			}
+			if ( color ) {
+				mesh->color = color;
+			}
 			return 0;
 		}
 		mesh->verts = grown;
 		mesh->lightSt = st;
 		mesh->lightPage = page;
+		mesh->color = color;
 	}
-	if ( !mesh->lightSt || !mesh->lightPage ) {
+	if ( !mesh->lightSt || !mesh->lightPage || !mesh->color ) {
 		return 0;
 	}
 	mesh->lightPage[at] = -1;
 	mesh->lightSt[at * 2] = 0.0f;
 	mesh->lightSt[at * 2 + 1] = 0.0f;
+	mesh->color[at * 4 + 0] = 255;
+	mesh->color[at * 4 + 1] = 255;
+	mesh->color[at * 4 + 2] = 255;
+	mesh->color[at * 4 + 3] = 255;
 	mesh->verts[at] = *v;
 	mesh->numVerts = at + 1;
 	return 1;
@@ -64,6 +73,34 @@ static void UE_WriteLight( ueMesh_t *mesh, float s, float t, int page ) {
 	mesh->lightSt[at * 2] = s;
 	mesh->lightSt[at * 2 + 1] = t;
 	mesh->lightPage[at] = page;
+}
+
+static void UE_WriteColor( ueMesh_t *mesh, const byte *rgba ) {
+	int at = mesh->numVerts - 1;
+	if ( at < 0 || !mesh->color || !rgba ) {
+		return;
+	}
+	mesh->color[at * 4 + 0] = rgba[0];
+	mesh->color[at * 4 + 1] = rgba[1];
+	mesh->color[at * 4 + 2] = rgba[2];
+	mesh->color[at * 4 + 3] = rgba[3];
+}
+
+static void UE_LerpByte3( const byte *a, const byte *b, const byte *c, float t, byte *o ) {
+	int k;
+	float k0 = ( 1.0f - t ) * ( 1.0f - t );
+	float k1 = 2.0f * ( 1.0f - t ) * t;
+	float k2 = t * t;
+	for ( k = 0; k < 4; k++ ) {
+		float v = k0 * (float)a[k] + k1 * (float)b[k] + k2 * (float)c[k];
+		if ( v < 0.0f ) {
+			v = 0.0f;
+		}
+		if ( v > 255.0f ) {
+			v = 255.0f;
+		}
+		o[k] = (byte)( v + 0.5f );
+	}
 }
 
 static int UE_AddIndex( ueMesh_t *mesh, unsigned index ) {
@@ -122,6 +159,7 @@ static int UE_EmitPatch( ueMesh_t *mesh, const drawVert_t *ctrl, int width, int 
 		for ( px = 0; px < patchesX; px++ ) {
 			ueVertex_t grid[5 * 5];
 			float lm[5 * 5][2];
+			byte colr[5 * 5][4];
 			int base;
 			int row0 = ( py * 2 ) * width + ( px * 2 );
 
@@ -132,6 +170,7 @@ static int UE_EmitPatch( ueMesh_t *mesh, const drawVert_t *ctrl, int width, int 
 				float vt = (float)t / (float)level;
 				ueVertex_t col[3];
 				float lmcol[3][2];
+				byte bytecol[3][4];
 				int i;
 				/* width is s, height is t. Interpolate each column first. */
 				for ( i = 0; i < 3; i++ ) {
@@ -149,6 +188,7 @@ static int UE_EmitPatch( ueMesh_t *mesh, const drawVert_t *ctrl, int width, int 
 					c[0] = LittleFloat( c2->lightmap[0] );
 					c[1] = LittleFloat( c2->lightmap[1] );
 					UE_Lerp2( a, b, c, vt, lmcol[i] );
+					UE_LerpByte3( c0->color, c1->color, c2->color, vt, bytecol[i] );
 				}
 				for ( s = 0; s < dim; s++ ) {
 					float us = (float)s / (float)level;
@@ -157,6 +197,7 @@ static int UE_EmitPatch( ueMesh_t *mesh, const drawVert_t *ctrl, int width, int 
 					UE_Lerp3( col[0].normal, col[1].normal, col[2].normal, us, dst->normal );
 					UE_Lerp2( col[0].st, col[1].st, col[2].st, us, dst->st );
 					UE_Lerp2( lmcol[0], lmcol[1], lmcol[2], us, lm[t * dim + s] );
+					UE_LerpByte3( bytecol[0], bytecol[1], bytecol[2], us, colr[t * dim + s] );
 				}
 			}
 			base = mesh->numVerts;
@@ -165,6 +206,7 @@ static int UE_EmitPatch( ueMesh_t *mesh, const drawVert_t *ctrl, int width, int 
 					return 0;
 				}
 				UE_WriteLight( mesh, lm[t][0], lm[t][1], lightmapNum );
+				UE_WriteColor( mesh, colr[t] );
 				UE_Bound( mesh, grid[t].xyz );
 			}
 			for ( t = 0; t < level; t++ ) {
@@ -200,6 +242,7 @@ static int UE_EmitIndexed( ueMesh_t *mesh, const drawVert_t *verts, int numVerts
 			return 0;
 		}
 		UE_WriteLight( mesh, LittleFloat( verts[i].lightmap[0] ), LittleFloat( verts[i].lightmap[1] ), lightmapNum );
+		UE_WriteColor( mesh, verts[i].color );
 		UE_Bound( mesh, v.xyz );
 	}
 	for ( i = 0; i + 2 < numIndexes; i += 3 ) {

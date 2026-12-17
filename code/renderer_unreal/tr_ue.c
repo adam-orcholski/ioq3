@@ -63,6 +63,7 @@ static int ue_rxLen;
 static cvar_t *ue_spawnCvar;
 static cvar_t *ue_editorCvar;
 static cvar_t *ue_projectCvar;
+static cvar_t *ue_pictureCvar;
 static int ue_pictureLaunched;
 static int ue_connectMisses;
 static HANDLE ue_pictureProcess;
@@ -436,6 +437,27 @@ static int UE_FindProject( wchar_t *dst, int dstChars ) {
 	return UE_FileExists( dst );
 }
 
+/* ue_picture selects the content root. import is the porter shell.
+   remake is /Game/Remake. The token is read when the picture starts. */
+static const wchar_t *UE_PictureToken( void ) {
+	const char *mode;
+
+	if ( !ue_pictureCvar ) {
+		ue_pictureCvar = ri.Cvar_Get( "ue_picture", "import", CVAR_ARCHIVE );
+	}
+	mode = ue_pictureCvar->string;
+	if ( mode && !Q_stricmp( mode, "remake" ) ) {
+		ri.Printf( PRINT_ALL, "unreal picture mode remake\n" );
+		return L"remake";
+	}
+	if ( !mode || Q_stricmp( mode, "import" ) ) {
+		ri.Printf( PRINT_ALL, "unreal picture mode \"%s\" is unknown, using import\n", mode ? mode : "" );
+	} else {
+		ri.Printf( PRINT_ALL, "unreal picture mode import\n" );
+	}
+	return L"import";
+}
+
 static void UE_LaunchPicture( void ) {
 	wchar_t editor[1024];
 	wchar_t project[1024];
@@ -480,16 +502,19 @@ static void UE_LaunchPicture( void ) {
 			return;
 		}
 	}
-	if ( UE_IsEditorExe( editor ) ) {
-		if ( !UE_FindProject( project, ARRAY_LEN( project ) ) ) {
-			ri.Printf( PRINT_ALL, "unreal picture was not launched. Set ue_project.\n" );
-			return;
+	{
+		const wchar_t *picture = UE_PictureToken();
+		if ( UE_IsEditorExe( editor ) ) {
+			if ( !UE_FindProject( project, ARRAY_LEN( project ) ) ) {
+				ri.Printf( PRINT_ALL, "unreal picture was not launched. Set ue_project.\n" );
+				return;
+			}
+			/* Python is for the importer commandlet, not this window. */
+			_snwprintf( cmd, ARRAY_LEN( cmd ), L"\"%s\" \"%s\" -game -log -windowed -ResX=1280 -ResY=720 -nosplash -NoVerifyGC -DisablePlugins=PythonScriptPlugin -ioq3picture=%s", editor, project, picture );
+		} else {
+			project[0] = 0;
+			_snwprintf( cmd, ARRAY_LEN( cmd ), L"\"%s\" -log -windowed -ResX=1280 -ResY=720 -ioq3picture=%s", editor, picture );
 		}
-		/* Python is for the importer commandlet, not this window. */
-		_snwprintf( cmd, ARRAY_LEN( cmd ), L"\"%s\" \"%s\" -game -log -windowed -ResX=1280 -ResY=720 -nosplash -NoVerifyGC -DisablePlugins=PythonScriptPlugin", editor, project );
-	} else {
-		project[0] = 0;
-		_snwprintf( cmd, ARRAY_LEN( cmd ), L"\"%s\" -log -windowed -ResX=1280 -ResY=720", editor );
 	}
 	cmd[ARRAY_LEN( cmd ) - 1] = 0;
 	memset( &si, 0, sizeof( si ) );
@@ -1911,6 +1936,9 @@ static void UE_LoadWorld( const char *name ) {
 	char doorName[UE_NAME_MAX];
 	ueStoredModel_t *worldModel;
 	ueStoredModel_t *doorModel;
+	int numModels;
+	int i;
+	int nInline;
 
 	Q_strncpyz( ue_mapName, name ? name : "", sizeof( ue_mapName ) );
 	len = ri.FS_ReadFile( name, &buf );
@@ -1925,25 +1953,55 @@ static void UE_LoadWorld( const char *name ) {
 		ri.FS_FreeFile( buf );
 		ri.Error( ERR_DROP, "unreal spike: %s", err[0] ? err : "BSP parse failed" );
 	}
-	ri.FS_FreeFile( buf );
 	ue_entParse = ue_ents;
 	worldModel = UE_Add( "*0" );
 	if ( !worldModel ) {
+		UE_FreeMesh( &world );
+		UE_FreeMesh( &door );
+		ri.FS_FreeFile( buf );
 		ri.Error( ERR_DROP, "unreal spike: model table full" );
 	}
 	UE_StoreMesh( worldModel, &world );
-	if ( door.numVerts > 0 ) {
-		doorModel = UE_Add( door.name );
+	/* LoadBspMeshes keeps a single leaf for the text report. A double door
+	   is two models, and the picture drops a leaf it never stored. */
+	UE_FreeMesh( &door );
+	numModels = 0;
+	err[0] = '\0';
+	if ( !UE_CountBspModels( (const unsigned char *)buf, len, &numModels, err, sizeof( err ) ) ) {
+		ri.FS_FreeFile( buf );
+		ri.Error( ERR_DROP, "unreal spike: %s", err[0] ? err : "BSP model count failed" );
+	}
+	nInline = 0;
+	for ( i = 1; i < numModels; i++ ) {
+		ueMesh_t inlineMesh;
+		memset( &inlineMesh, 0, sizeof( inlineMesh ) );
+		err[0] = '\0';
+		if ( !UE_LoadBspModel( (const unsigned char *)buf, len, i, &inlineMesh, NULL, 0, NULL, err, sizeof( err ) ) ) {
+			ri.FS_FreeFile( buf );
+			ri.Error( ERR_DROP, "unreal spike: %s", err[0] ? err : "inline model failed" );
+		}
+		if ( inlineMesh.numVerts <= 0 ) {
+			UE_FreeMesh( &inlineMesh );
+			continue;
+		}
+		doorModel = UE_Add( inlineMesh.name );
 		if ( !doorModel ) {
+			UE_FreeMesh( &inlineMesh );
+			ri.FS_FreeFile( buf );
 			ri.Error( ERR_DROP, "unreal spike: model table full" );
 		}
-		UE_StoreMesh( doorModel, &door );
-		ri.Printf( PRINT_ALL, "unreal spike: %s world %d verts, door %s %d verts\n",
-			name, worldModel->mesh.numVerts, doorModel->name, doorModel->mesh.numVerts );
-	} else {
-		UE_FreeMesh( &door );
+		ri.Printf( PRINT_ALL, "unreal spike: %s door %s %d verts\n",
+			name, inlineMesh.name, inlineMesh.numVerts );
+		UE_StoreMesh( doorModel, &inlineMesh );
+		nInline++;
+	}
+	ri.FS_FreeFile( buf );
+	if ( nInline == 0 ) {
 		ri.Printf( PRINT_ALL, "unreal spike: %s world %d verts, no inline door\n",
 			name, worldModel->mesh.numVerts );
+	} else {
+		ri.Printf( PRINT_ALL, "unreal spike: %s world %d verts, %d inline doors\n",
+			name, worldModel->mesh.numVerts, nInline );
 	}
 	UE_SendMap();
 }

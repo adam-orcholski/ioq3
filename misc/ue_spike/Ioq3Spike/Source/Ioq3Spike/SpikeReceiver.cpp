@@ -2,6 +2,10 @@
 
 #include "Camera/CameraComponent.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/StaticMeshActor.h"
 #include "EngineUtils.h"
@@ -298,9 +302,28 @@ void ASpikeReceiver::AddFillLight(const FRotator& Rotation)
 	}
 }
 
+void ASpikeReceiver::ReadPictureMode()
+{
+	FString Mode;
+	if (FParse::Value(FCommandLine::Get(), TEXT("-ioq3picture="), Mode))
+	{
+		Mode.TrimStartAndEndInline();
+		if (Mode.Equals(TEXT("remake"), ESearchCase::IgnoreCase))
+		{
+			bRemakePicture = true;
+		}
+		else if (!Mode.Equals(TEXT("import"), ESearchCase::IgnoreCase))
+		{
+			UE_LOG(LogTemp, Warning, TEXT("ioq3 spike: picture mode %s is unknown, using import"), *Mode);
+		}
+	}
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: picture mode %s"), bRemakePicture ? TEXT("remake") : TEXT("import"));
+}
+
 void ASpikeReceiver::BeginPlay()
 {
 	Super::BeginPlay();
+	ReadPictureMode();
 
 	/* The engine opens its own console on tilde. That key is the Quake console. */
 	if (UInputSettings* Settings = GetMutableDefault<UInputSettings>())
@@ -1623,6 +1646,7 @@ void ASpikeReceiver::ShowPorterMap(const FString& BspName)
 	{
 		return;
 	}
+	PorterMovers.Reset();
 	if (PorterStream)
 	{
 		PorterStream->SetIsRequestingUnloadAndRemoval(true);
@@ -1632,14 +1656,23 @@ void ASpikeReceiver::ShowPorterMap(const FString& BspName)
 	}
 	bHaveView = false;
 	bUseFallbackWorld = false;
+	bRemakeMapMissing = false;
 	bPorterDressed = false;
 	FogVolumes.Reset();
-	const FString Asset = FString::Printf(TEXT("/Game/Porter/%s_picture"), *Stem);
+	const FString Asset = PictureMapAsset(Stem);
 	if (!FPackageName::DoesPackageExist(Asset))
 	{
 		PorterMap.Reset();
-		bUseFallbackWorld = true;
-		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: no porter level %s"), *Asset);
+		if (bRemakePicture)
+		{
+			bRemakeMapMissing = true;
+			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: remake level %s is not built"), *Asset);
+		}
+		else
+		{
+			bUseFallbackWorld = true;
+			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: no porter level %s"), *Asset);
+		}
 		return;
 	}
 	bool bOk = false;
@@ -1652,15 +1685,22 @@ void ASpikeReceiver::ShowPorterMap(const FString& BspName)
 	{
 		PorterStream = nullptr;
 		PorterMap.Reset();
-		bUseFallbackWorld = true;
-		UE_LOG(LogTemp, Warning, TEXT("ioq3 spike: porter level failed %s"), *Asset);
+		if (bRemakePicture)
+		{
+			bRemakeMapMissing = true;
+		}
+		else
+		{
+			bUseFallbackWorld = true;
+		}
+		UE_LOG(LogTemp, Warning, TEXT("ioq3 spike: %s level failed %s"), bRemakePicture ? TEXT("remake") : TEXT("porter"), *Asset);
 		return;
 	}
 	PorterMap = Stem;
 	bPorterReady = false;
 	bPorterLoaded = false;
 	PorterStream->SetShouldBeVisible(false);
-	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: loading porter level %s"), *Asset);
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: loading %s level %s"), bRemakePicture ? TEXT("remake") : TEXT("porter"), *Asset);
 }
 
 void ASpikeReceiver::RevealPorter()
@@ -1671,7 +1711,218 @@ void ASpikeReceiver::RevealPorter()
 	}
 	PorterStream->SetShouldBeVisible(true);
 	bPorterReady = true;
-	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: porter level %s shown"), *PorterMap);
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: %s level %s shown"), bRemakePicture ? TEXT("remake") : TEXT("porter"), *PorterMap);
+}
+
+FString ASpikeReceiver::PictureMapAsset(const FString& Stem) const
+{
+	const TCHAR* Root = bRemakePicture ? TEXT("/Game/Remake") : TEXT("/Game/Porter");
+	return FString::Printf(TEXT("%s/%s_picture"), Root, *Stem);
+}
+
+static bool RemakePackageFor(const FString& Name, FString& OutPackage, bool& bHideFamily)
+{
+	bHideFamily = false;
+	FString Path = Name;
+	Path.ReplaceInline(TEXT("\\"), TEXT("/"));
+	if (!Path.StartsWith(TEXT("models/")))
+	{
+		return false;
+	}
+	const FString Rel = Path.Mid(7);
+	int32 Slash = INDEX_NONE;
+	if (!Rel.FindLastChar(TEXT('/'), Slash) || Slash < 1)
+	{
+		return false;
+	}
+	const FString Dir = Rel.Left(Slash);
+	const FString File = FPaths::GetBaseFilename(Rel.Mid(Slash + 1));
+	if (Dir.StartsWith(TEXT("players/")))
+	{
+		const FString Family = FPaths::GetCleanFilename(Dir);
+		const FString FamilyPkg = FString::Printf(TEXT("/Game/Remake/Models/%s/%s"), *Dir, *Family);
+		if ((File == TEXT("upper") || File == TEXT("head")) && FPackageName::DoesPackageExist(FamilyPkg))
+		{
+			bHideFamily = true;
+			return false;
+		}
+		if (File == TEXT("lower") && FPackageName::DoesPackageExist(FamilyPkg))
+		{
+			OutPackage = FamilyPkg;
+			return true;
+		}
+	}
+	const FString PartPkg = FString::Printf(TEXT("/Game/Remake/Models/%s/%s"), *Dir, *File);
+	if (FPackageName::DoesPackageExist(PartPkg))
+	{
+		OutPackage = PartPkg;
+		return true;
+	}
+	return false;
+}
+
+UPrimitiveComponent* ASpikeReceiver::EnsureRemakePiece(TArray<UPrimitiveComponent*>& Slots, int32 Index, UStaticMesh* StaticMesh, USkeletalMesh* SkelMesh)
+{
+	while (Slots.Num() <= Index)
+	{
+		UPrimitiveComponent* Comp = nullptr;
+		if (StaticMesh)
+		{
+			UStaticMeshComponent* Piece = NewObject<UStaticMeshComponent>(this);
+			Piece->SetStaticMesh(StaticMesh);
+			Comp = Piece;
+		}
+		else
+		{
+			USkeletalMeshComponent* Piece = NewObject<USkeletalMeshComponent>(this);
+			Piece->SetSkeletalMeshAsset(SkelMesh);
+			Comp = Piece;
+		}
+		Comp->SetMobility(EComponentMobility::Movable);
+		Comp->SetupAttachment(GetRootComponent());
+		Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Comp->RegisterComponent();
+		Comp->SetVisibility(false);
+		RemakeHeld.Add(Comp);
+		Slots.Add(Comp);
+	}
+	return Slots[Index];
+}
+
+bool ASpikeReceiver::ApplyRemakeStandIn(FSpikeMesh& Mesh)
+{
+	if (!bRemakePicture)
+	{
+		return false;
+	}
+	if (!Mesh.bRemakeResolved)
+	{
+		Mesh.bRemakeResolved = true;
+		FString Package;
+		bool bHideFamily = false;
+		if (RemakePackageFor(Mesh.Name, Package, bHideFamily) && !Package.IsEmpty())
+		{
+			const FString ObjectPath = Package + TEXT(".") + FPackageName::GetShortName(Package);
+			Mesh.RemakeStatic = LoadObject<UStaticMesh>(nullptr, *ObjectPath);
+			if (!Mesh.RemakeStatic)
+			{
+				Mesh.RemakeSkel = LoadObject<USkeletalMesh>(nullptr, *ObjectPath);
+			}
+			if (Mesh.RemakeStatic)
+			{
+				RemakeAssets.Add(Mesh.RemakeStatic);
+			}
+			if (Mesh.RemakeSkel)
+			{
+				RemakeAssets.Add(Mesh.RemakeSkel);
+			}
+			if (Mesh.RemakeStatic || Mesh.RemakeSkel)
+			{
+				UE_LOG(LogTemp, Display, TEXT("ioq3 spike: remake model %s"), *ObjectPath);
+			}
+			else
+			{
+				UE_LOG(LogTemp, Warning, TEXT("ioq3 spike: remake package %s has no mesh"), *Package);
+			}
+		}
+		Mesh.bRemakeHide = bHideFamily;
+	}
+	if (Mesh.bRemakeHide)
+	{
+		Mesh.Component->SetVisibility(false);
+		Mesh.Component->SetCastHiddenShadow(false);
+		if (Mesh.ViewComponent)
+		{
+			Mesh.ViewComponent->SetVisibility(false);
+		}
+		for (FMeshCopy& Copy : Mesh.Copies)
+		{
+			if (Copy.Component)
+			{
+				Copy.Component->SetVisibility(false);
+				Copy.Component->SetCastHiddenShadow(false);
+			}
+		}
+		return true;
+	}
+	if (!Mesh.RemakeStatic && !Mesh.RemakeSkel)
+	{
+		return false;
+	}
+	Mesh.Component->SetVisibility(false);
+	Mesh.Component->SetCastHiddenShadow(false);
+	if (Mesh.ViewComponent)
+	{
+		Mesh.ViewComponent->SetVisibility(false);
+	}
+	for (FMeshCopy& Copy : Mesh.Copies)
+	{
+		if (Copy.Component)
+		{
+			Copy.Component->SetVisibility(false);
+			Copy.Component->SetCastHiddenShadow(false);
+		}
+	}
+	const FSpikeEnt* ViewEnt = nullptr;
+	TArray<const FSpikeEnt*> WorldHits;
+	for (const FSpikeEnt& Ent : Ents)
+	{
+		if (Ent.Name != Mesh.Name)
+		{
+			continue;
+		}
+		if (Ent.RenderFx & RfFirstPerson)
+		{
+			ViewEnt = &Ent;
+		}
+		else
+		{
+			WorldHits.Add(&Ent);
+		}
+	}
+	for (int32 Hit = 0; Hit < WorldHits.Num(); Hit++)
+	{
+		UPrimitiveComponent* Comp = EnsureRemakePiece(Mesh.RemakeWorld, Hit, Mesh.RemakeStatic, Mesh.RemakeSkel);
+		if (!Comp)
+		{
+			continue;
+		}
+		const bool bShadowOnly = (WorldHits[Hit]->RenderFx & RfThirdPerson) != 0;
+		Comp->SetWorldTransform(FTransform(EntityMatrix(*WorldHits[Hit])));
+		Comp->SetCastHiddenShadow(bShadowOnly);
+		Comp->SetCastShadow(true);
+		Comp->SetVisibility(!bShadowOnly);
+	}
+	for (int32 Extra = WorldHits.Num(); Extra < Mesh.RemakeWorld.Num(); Extra++)
+	{
+		if (Mesh.RemakeWorld[Extra])
+		{
+			Mesh.RemakeWorld[Extra]->SetVisibility(false);
+			Mesh.RemakeWorld[Extra]->SetCastHiddenShadow(false);
+		}
+	}
+	if (!ViewEnt)
+	{
+		if (Mesh.RemakeView)
+		{
+			Mesh.RemakeView->SetVisibility(false);
+		}
+		return true;
+	}
+	TArray<UPrimitiveComponent*> ViewSlot;
+	if (Mesh.RemakeView)
+	{
+		ViewSlot.Add(Mesh.RemakeView);
+	}
+	Mesh.RemakeView = EnsureRemakePiece(ViewSlot, 0, Mesh.RemakeStatic, Mesh.RemakeSkel);
+	if (Mesh.RemakeView)
+	{
+		Mesh.RemakeView->SetWorldTransform(FTransform(EntityMatrix(*ViewEnt)));
+		Mesh.RemakeView->SetCastShadow(false);
+		Mesh.RemakeView->SetTranslucentSortPriority(100);
+		Mesh.RemakeView->SetVisibility(true);
+	}
+	return true;
 }
 
 static bool NameHas(const FString& Name, const TCHAR* Part)
@@ -1840,6 +2091,7 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 	int32 Flames = 0;
 	int32 Screens = 0;
 	int32 Conduits = 0;
+	int32 Pools = 0;
 	int32 Sprites = 0;
 	UTexture* FireTex = LoadObject<UTexture>(nullptr, TEXT("/Game/Porter/Shared/T_FireGorre.T_FireGorre"));
 	UTexture* DoorRing = LoadObject<UTexture>(nullptr, TEXT("/Game/Porter/Shared/T_DoorRing.T_DoorRing"));
@@ -1908,6 +2160,7 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 		bool bLava = false;
 		bool bWave = false;
 		bool bSprite = false;
+		bool bPool = false;
 		for (int32 Slot = 0; Slot < Mesh->GetNumMaterials(); Slot++)
 		{
 			UMaterialInterface* Src = Mesh->GetMaterial(Slot);
@@ -2030,6 +2283,23 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 				}
 				continue;
 			}
+			/* calm_poollight only. Other liquids stay on the scroll parents. */
+			if (Label.Contains(TEXT("_blend")) && SlotNameHas(Src, TEXT("pool3d_5c2")))
+			{
+				if (UMaterialInterface* Base = SpikeMat(TEXT("/Game/Spike/M_PoolWater.M_PoolWater")))
+				{
+					UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Base, this);
+					if (Mid)
+					{
+						Mesh->SetMaterial(Slot, Mid);
+						ModelMaterials.Add(Mid);
+						bPool = true;
+						Pools++;
+						UE_LOG(LogTemp, Display, TEXT("ioq3 spike: pool water %s"), *Src->GetName());
+					}
+				}
+				continue;
+			}
 			if (!Label.Contains(TEXT("_blend")) || !ScrollMaterialName(Src))
 			{
 				continue;
@@ -2055,7 +2325,7 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 			ModelMaterials.Add(Mid);
 			Scrolled++;
 		}
-		if (bLava || bWave || bSprite)
+		if (bLava || bWave || bSprite || bPool)
 		{
 			Mesh->SetEvaluateWorldPositionOffset(true);
 			if (bSprite)
@@ -2073,7 +2343,7 @@ void ASpikeReceiver::DressPorter(ULevel* Level)
 			Camera->PostProcessSettings.AddBlendable(FogMaterial, 0.f);
 		}
 	}
-	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: dressed fog %d scroll %d lava %d fire %d banner %d flame %d screen %d conduit %d"), FogVolumes.Num(), Scrolled, Lava, Fires, Banners, Flames, Screens, Conduits);
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: dressed fog %d scroll %d lava %d fire %d banner %d flame %d screen %d conduit %d pool %d"), FogVolumes.Num(), Scrolled, Lava, Fires, Banners, Flames, Screens, Conduits, Pools);
 	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: sprite wpo %d"), Sprites);
 }
 
@@ -2083,24 +2353,12 @@ void ASpikeReceiver::ApplyFog()
 	{
 		return;
 	}
-	float Weight = 0.f;
-	const FVector View = Camera->GetComponentLocation();
-	for (const FFogVolume& Volume : FogVolumes)
-	{
-		if (!Volume.Box.IsInside(View))
-		{
-			continue;
-		}
-		FogMaterial->SetVectorParameterValue(TEXT("Color"), Volume.Color);
-		FogMaterial->SetScalarParameterValue(TEXT("Depth"), FMath::Max(Volume.DepthCm, 1.f));
-		Weight = 1.f;
-		break;
-	}
+	// The full-screen fog pass painted every pixel, including outside the pit.
 	for (FWeightedBlendable& Item : Camera->PostProcessSettings.WeightedBlendables.Array)
 	{
 		if (Item.Object == FogMaterial)
 		{
-			Item.Weight = Weight;
+			Item.Weight = 0.f;
 		}
 	}
 }
@@ -2139,6 +2397,70 @@ static bool LevelUsesLightmap(const ULevel* Level)
 	return false;
 }
 
+/* modelN, modelN_<section>, and the same names with _blend. model0 is the world. */
+static int32 PorterLabelModel(const FString& Label)
+{
+	if (!Label.StartsWith(TEXT("model")) || Label.Len() <= 5 || !FChar::IsDigit(Label[5]))
+	{
+		return 0;
+	}
+	int32 Index = 5;
+	int32 Model = 0;
+	while (Index < Label.Len() && FChar::IsDigit(Label[Index]))
+	{
+		Model = Model * 10 + (Label[Index] - TEXT('0'));
+		Index++;
+	}
+	if (Model <= 0)
+	{
+		return 0;
+	}
+	if (Index == Label.Len())
+	{
+		return Model;
+	}
+	if (Label[Index] != TEXT('_'))
+	{
+		return 0;
+	}
+	Index++;
+	if (Label.Mid(Index) == TEXT("blend"))
+	{
+		return Model;
+	}
+	if (Index >= Label.Len() || !FChar::IsDigit(Label[Index]))
+	{
+		return 0;
+	}
+	while (Index < Label.Len() && FChar::IsDigit(Label[Index]))
+	{
+		Index++;
+	}
+	if (Index == Label.Len() || Label.Mid(Index) == TEXT("_blend"))
+	{
+		return Model;
+	}
+	return 0;
+}
+
+static int32 InlineStarModel(const FString& Name)
+{
+	if (!Name.StartsWith(TEXT("*")) || Name.Len() < 2)
+	{
+		return 0;
+	}
+	int32 Model = 0;
+	for (int32 i = 1; i < Name.Len(); i++)
+	{
+		if (!FChar::IsDigit(Name[i]))
+		{
+			return 0;
+		}
+		Model = Model * 10 + (Name[i] - TEXT('0'));
+	}
+	return Model;
+}
+
 void ASpikeReceiver::UpdatePorterLevel()
 {
 	if (!PorterStream || bPorterLoaded)
@@ -2150,6 +2472,7 @@ void ASpikeReceiver::UpdatePorterLevel()
 	{
 		return;
 	}
+	PorterMovers.Reset();
 	const bool bLightmap = LevelUsesLightmap(Level);
 	bool bHasSky = false;
 	int32 Hidden = 0;
@@ -2238,12 +2561,25 @@ void ASpikeReceiver::UpdatePorterLevel()
 		{
 			Actor->SetActorHiddenInGame(true);
 			Hidden++;
+			const int32 Model = PorterLabelModel(Label);
+			/* The blend card is the old specular mask. The solid face lives
+			   on the opaque leaf, and this actor would draw the holes again. */
+			UStaticMeshComponent* DoorMesh = Actor->FindComponentByClass<UStaticMeshComponent>();
+			if (Model > 0 && DoorMesh && DoorMesh->GetStaticMesh() && !Label.EndsWith(TEXT("_blend")))
+			{
+				FPorterMover Mover;
+				Mover.Actor = Actor;
+				Mover.Model = Model;
+				PorterMovers.Add(Mover);
+			}
 		}
 	}
-	/* An older import has no sky light. Leave the live mesh in place. */
-	if (!bHasSky)
+	/* An older import has no sky light. Leave the live mesh in place.
+	   A remake level brings its own lights and does not need this actor. */
+	if (!bHasSky && !bRemakePicture)
 	{
 		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: porter level %s has no sky light"), *PorterMap);
+		PorterMovers.Reset();
 		PorterStream->SetIsRequestingUnloadAndRemoval(true);
 		PorterStream = nullptr;
 		PorterMap.Reset();
@@ -2271,9 +2607,13 @@ void ASpikeReceiver::UpdatePorterLevel()
 	{
 		UE_LOG(LogTemp, Display, TEXT("ioq3 spike: lightmap on, stand-in lights off"));
 	}
-	DressPorter(Level);
+	if (!bRemakePicture)
+	{
+		DressPorter(Level);
+	}
 	bPorterLoaded = true;
-	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: porter level %s loaded, hid %d movers"), *PorterMap, Hidden);
+	UE_LOG(LogTemp, Display, TEXT("ioq3 spike: %s level %s loaded, hid %d movers, driving %d"),
+		bRemakePicture ? TEXT("remake") : TEXT("porter"), *PorterMap, Hidden, PorterMovers.Num());
 }
 
 void ASpikeReceiver::DrawQuads(AHUD* Hud, float CanvasW, float CanvasH) const
@@ -2352,6 +2692,64 @@ void ASpikeReceiver::ApplyLights()
 	}
 }
 
+bool ASpikeReceiver::HasPorterMover(int32 Model) const
+{
+	for (const FPorterMover& Mover : PorterMovers)
+	{
+		if (Mover.Model == Model && Mover.Actor)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void ASpikeReceiver::DrivePorterMovers()
+{
+	if (!bPorterReady || PorterMovers.Num() < 1)
+	{
+		return;
+	}
+	for (const FSpikeEnt& Ent : Ents)
+	{
+		const int32 Model = InlineStarModel(Ent.Name);
+		if (Model <= 0)
+		{
+			continue;
+		}
+		const FTransform Xform(EntityMatrix(Ent));
+		int32 Shown = 0;
+		for (FPorterMover& Mover : PorterMovers)
+		{
+			if (Mover.Model != Model || !Mover.Actor)
+			{
+				continue;
+			}
+			if (!Mover.bShown)
+			{
+				TArray<UPrimitiveComponent*> Prims;
+				Mover.Actor->GetComponents<UPrimitiveComponent>(Prims);
+				for (UPrimitiveComponent* Prim : Prims)
+				{
+					if (Prim && Prim->Mobility != EComponentMobility::Movable)
+					{
+						Prim->SetMobility(EComponentMobility::Movable);
+					}
+				}
+				Mover.Actor->SetActorHiddenInGame(false);
+				Mover.bShown = true;
+				Shown++;
+			}
+			Mover.Actor->SetActorTransform(Xform);
+		}
+		if (Shown > 0)
+		{
+			UE_LOG(LogTemp, Display, TEXT("ioq3 spike: porter door *%d actors %d at %s"),
+				Model, Shown, *Ent.Origin.ToString());
+		}
+	}
+}
+
 void ASpikeReceiver::ApplyFrame()
 {
 	for (FSpikeMesh& Mesh : Meshes)
@@ -2362,7 +2760,7 @@ void ASpikeReceiver::ApplyFrame()
 		}
 		/* Hold every live mesh until the textured level is up. Showing the
 		   colored world during that wait is the startup glitch. */
-		if (!bPorterReady && !bUseFallbackWorld)
+		if (!bPorterReady && !bUseFallbackWorld && !(bRemakePicture && bRemakeMapMissing))
 		{
 			Mesh.Component->SetVisibility(false);
 			if (Mesh.ViewComponent)
@@ -2378,11 +2776,54 @@ void ASpikeReceiver::ApplyFrame()
 			}
 			continue;
 		}
+		/* Remake never draws the imported BSP shell. Players and items stay. */
+		if (bRemakePicture && Mesh.Name.StartsWith(TEXT("*")))
+		{
+			Mesh.Component->SetVisibility(false);
+			Mesh.Component->SetCastHiddenShadow(false);
+			if (Mesh.ViewComponent)
+			{
+				Mesh.ViewComponent->SetVisibility(false);
+			}
+			for (FMeshCopy& Copy : Mesh.Copies)
+			{
+				if (Copy.Component)
+				{
+					Copy.Component->SetVisibility(false);
+					Copy.Component->SetCastHiddenShadow(false);
+				}
+			}
+			continue;
+		}
 		if (Mesh.Name == TEXT("*0"))
 		{
 			Mesh.Component->SetWorldTransform(FTransform::Identity);
 			/* The porter level is the textured world. This mesh is the fallback. */
 			Mesh.Component->SetVisibility(!bPorterReady);
+			continue;
+		}
+		/* Imported leaves already wear the door shaders. This copy is the flat stand-in. */
+		const int32 DoorModel = InlineStarModel(Mesh.Name);
+		if (bPorterReady && DoorModel > 0 && HasPorterMover(DoorModel))
+		{
+			Mesh.Component->SetVisibility(false);
+			Mesh.Component->SetCastHiddenShadow(false);
+			if (Mesh.ViewComponent)
+			{
+				Mesh.ViewComponent->SetVisibility(false);
+			}
+			for (FMeshCopy& Copy : Mesh.Copies)
+			{
+				if (Copy.Component)
+				{
+					Copy.Component->SetVisibility(false);
+					Copy.Component->SetCastHiddenShadow(false);
+				}
+			}
+			continue;
+		}
+		if (ApplyRemakeStandIn(Mesh))
+		{
 			continue;
 		}
 		const FSpikeEnt* ViewEnt = nullptr;
@@ -2502,6 +2943,7 @@ void ASpikeReceiver::ApplyFrame()
 	{
 		RevealPorter();
 	}
+	DrivePorterMovers();
 	for (const FSpikeEnt& Ent : Ents)
 	{
 		if (Ent.Name == TEXT("*1"))

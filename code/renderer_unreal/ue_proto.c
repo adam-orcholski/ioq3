@@ -341,6 +341,7 @@ void UE_FreeMesh( ueMesh_t *mesh ) {
 	free( mesh->albedo );
 	free( mesh->lightSt );
 	free( mesh->lightPage );
+	free( mesh->color );
 	for ( i = 0; i < mesh->numParts && i < UE_MAX_PARTS; i++ ) {
 		free( mesh->parts[i].rgba );
 		mesh->parts[i].rgba = NULL;
@@ -352,6 +353,7 @@ void UE_FreeMesh( ueMesh_t *mesh ) {
 	mesh->albedo = NULL;
 	mesh->lightSt = NULL;
 	mesh->lightPage = NULL;
+	mesh->color = NULL;
 	mesh->numVerts = 0;
 	mesh->numIndices = 0;
 	mesh->animFrames = 0;

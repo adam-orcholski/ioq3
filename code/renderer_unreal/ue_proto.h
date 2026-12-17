@@ -111,6 +111,10 @@ typedef struct ueMesh_s {
 	   packet. Page < 0 means the surface has no lightmap. */
 	float		*lightSt;
 	int		*lightPage;
+	/* BSP draw-vert color, 4 bytes per vertex. Not packed into the mesh
+	   packet and not a field of ueVertex_t. A lightmap page below 0 is
+	   shaded by this color. */
+	unsigned char	*color;
 	/* 0 keeps the single albedo. A projectile with a separate flame uses parts. */
 	int		numParts;
 	ueMeshPart_t	parts[UE_MAX_PARTS];

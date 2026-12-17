@@ -14,7 +14,10 @@ class UMaterialInterface;
 class UNiagaraComponent;
 class UNiagaraSystem;
 class UDecalComponent;
+class UPrimitiveComponent;
 class UProceduralMeshComponent;
+class USkeletalMesh;
+class UStaticMesh;
 
 /**
  * Picture process for the phase 0 spike.
@@ -87,6 +90,13 @@ private:
 		UProceduralMeshComponent* ViewComponent = nullptr;
 		/* Extra world copies. Slot 0 is Component. Each bot and effect gets one. */
 		TArray<FMeshCopy> Copies;
+		/* Remake stand-in. Resolved once from /Game/Remake/Models. */
+		bool bRemakeResolved = false;
+		bool bRemakeHide = false;
+		UStaticMesh* RemakeStatic = nullptr;
+		USkeletalMesh* RemakeSkel = nullptr;
+		TArray<UPrimitiveComponent*> RemakeWorld;
+		UPrimitiveComponent* RemakeView = nullptr;
 	};
 
 	struct FSpikeEnt
@@ -176,9 +186,15 @@ private:
 	UMaterialInterface* AddMaterialFor(int32 Handle);
 	UMaterialInterface* FxMaterialFor(int32 Handle, bool bBlend);
 	UMaterialInterface* MarkMaterialFor(int32 Handle, bool bEnergy);
+	void ReadPictureMode();
+	FString PictureMapAsset(const FString& Stem) const;
+	bool ApplyRemakeStandIn(FSpikeMesh& Mesh);
+	UPrimitiveComponent* EnsureRemakePiece(TArray<UPrimitiveComponent*>& Slots, int32 Index, UStaticMesh* StaticMesh, USkeletalMesh* SkelMesh);
 	void ShowPorterMap(const FString& BspName);
 	void UpdatePorterLevel();
 	void RevealPorter();
+	void DrivePorterMovers();
+	bool HasPorterMover(int32 Model) const;
 	void AddFillLight(const FRotator& Rotation);
 	void CaptureInput();
 	void SendInput();
@@ -265,6 +281,9 @@ private:
 	bool bLoggedCinematic = false;
 	bool bLoggedFx = false;
 	bool bLoggedNiagara = false;
+	/* import draws /Game/Porter. remake draws /Game/Remake and never the imported shell. */
+	bool bRemakePicture = false;
+	bool bRemakeMapMissing = false;
 	bool bPorterReady = false;
 	/* The streamed level is loaded, but still hidden. Showing it before the
 	   first Quake camera leaves the view inside the mesh. */
@@ -275,6 +294,14 @@ private:
 	bool bUseFallbackWorld = false;
 	FString PorterMap;
 	ULevelStreamingDynamic* PorterStream = nullptr;
+	/* Imported inline leaves (modelN, modelN_blend). Hidden until a *N entity moves them. */
+	struct FPorterMover
+	{
+		AActor* Actor = nullptr;
+		int32 Model = 0;
+		bool bShown = false;
+	};
+	TArray<FPorterMover> PorterMovers;
 	TArray<FFogVolume> FogVolumes;
 	bool bPorterDressed = false;
 
@@ -286,6 +313,12 @@ private:
 
 	UPROPERTY()
 	TArray<TObjectPtr<UTexture2D>> ModelTextures;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UObject>> RemakeAssets;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UPrimitiveComponent>> RemakeHeld;
 
 	UPROPERTY()
 	TArray<TObjectPtr<UMaterialInterface>> ModelMaterials;

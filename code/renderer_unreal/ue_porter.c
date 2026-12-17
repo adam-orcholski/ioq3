@@ -537,6 +537,8 @@ typedef struct expPrim_s {
 	int	sprite;
 	/* A see-through shader that still multiplies by the lightmap. */
 	int	lightBlend;
+	/* Every vertex on this primitive has no lightmap page. */
+	int	vertexLit;
 } expPrim_t;
 
 typedef struct porterShader_s {
@@ -561,6 +563,7 @@ typedef struct expMesh_s {
 	int	nrmOff;
 	int	uvOff;
 	int	lmOff;
+	int	colorOff;
 	float	pmin[3];
 	float	pmax[3];
 	int	prim0;
@@ -582,11 +585,13 @@ typedef struct expSlot_s {
 	porterGlow_t	glow;
 	int	sprite;
 	int	lightBlend;
+	int	vertexLit;
 	int	spriteOff;
 	int	posOff;
 	int	nrmOff;
 	int	uvOff;
 	int	lmOff;
+	int	colorOff;
 	int	idxOff;
 	int	verts;
 	int	idxCount;
@@ -1347,6 +1352,14 @@ static int PorterParseScript( char *text, porterShader_t **tab, int *count, int 
 		if ( sawAlpha && sawFilter && rank < 1 ) {
 			rank = 1;
 		}
+		/* Ornate door face: lightmap, then GL_DST_COLOR GL_SRC_ALPHA with
+		   alphaGen lightingSpecular. The product is texture * lightmap plus
+		   a specular add, so a dark mask texel is still solid. The same
+		   factor pair is the shiny-wall pattern on a lot of world surfaces;
+		   only this face is forced, or those sections would move. */
+		if ( !Q_stricmp( name, "textures/gothic_door/door02_i_ornate5_fin" ) ) {
+			rank = 0;
+		}
 		PorterRankFamily( rank, rec.family, (int)sizeof( rec.family ) );
 		PorterOddText( rec.odd, (int)sizeof( rec.odd ), deform, turb, anim );
 		rec.hasFog = hasFog;
@@ -1908,7 +1921,9 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 				slots[*outCount].glow.uri[0] = '\0';
 				slots[*outCount].sprite = prim->sprite;
 				slots[*outCount].lightBlend = prim->lightBlend;
+				slots[*outCount].vertexLit = prim->vertexLit;
 				slots[*outCount].spriteOff = -1;
+				slots[*outCount].colorOff = -1;
 				( *outCount )++;
 			}
 			for ( s = begin; s < *outCount; s++ ) {
@@ -1935,12 +1950,15 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 				float *nrm;
 				float *uv;
 				float *lm;
+				unsigned char *color;
 				unsigned *idx;
 				const unsigned char *posSrc;
 				const unsigned char *nrmSrc;
 				const unsigned char *uvSrc;
 				const unsigned char *lmSrc;
+				const unsigned char *colorSrc;
 				int hasLm = meshes[mi].lmOff >= 0;
+				int hasColor = meshes[mi].colorOff >= 0;
 				remap = (int *)malloc( (size_t)( verts > 0 ? verts : 1 ) * sizeof( int ) );
 				if ( !remap ) {
 					fprintf( stderr, "out of memory\n" );
@@ -1954,6 +1972,9 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 					int t;
 					if ( !PorterSlotMatches( slot, prim, wantOpaque ) ) {
 						continue;
+					}
+					if ( !prim->vertexLit ) {
+						slot->vertexLit = 0;
 					}
 					total += prim->idxCount;
 					for ( t = 0; t < prim->idxCount; t++ ) {
@@ -1980,12 +2001,14 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 				nrm = (float *)malloc( (size_t)used * 3 * sizeof( float ) );
 				uv = (float *)malloc( (size_t)used * 2 * sizeof( float ) );
 				lm = hasLm ? (float *)malloc( (size_t)used * 2 * sizeof( float ) ) : NULL;
+				color = (unsigned char *)malloc( (size_t)( used > 0 ? used : 1 ) * 4 );
 				idx = (unsigned *)malloc( (size_t)total * sizeof( unsigned ) );
-				if ( !pos || !nrm || !uv || !idx || ( hasLm && !lm ) ) {
+				if ( !pos || !nrm || !uv || !color || !idx || ( hasLm && !lm ) ) {
 					free( pos );
 					free( nrm );
 					free( uv );
 					free( lm );
+					free( color );
 					free( idx );
 					free( remap );
 					fprintf( stderr, "out of memory\n" );
@@ -1995,6 +2018,7 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 				nrmSrc = bin->data + meshes[mi].nrmOff;
 				uvSrc = bin->data + meshes[mi].uvOff;
 				lmSrc = hasLm ? bin->data + meshes[mi].lmOff : NULL;
+				colorSrc = hasColor ? bin->data + meshes[mi].colorOff : NULL;
 				slot->pmin[0] = slot->pmin[1] = slot->pmin[2] = 1e30f;
 				slot->pmax[0] = slot->pmax[1] = slot->pmax[2] = -1e30f;
 				for ( v = 0; v < verts; v++ ) {
@@ -2009,6 +2033,14 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 					memcpy( uv + dst * 2, uvSrc + v * 8, 8 );
 					if ( hasLm ) {
 						memcpy( lm + dst * 2, lmSrc + v * 8, 8 );
+					}
+					if ( colorSrc ) {
+						memcpy( color + dst * 4, colorSrc + v * 4, 4 );
+					} else {
+						color[dst * 4 + 0] = 255;
+						color[dst * 4 + 1] = 255;
+						color[dst * 4 + 2] = 255;
+						color[dst * 4 + 3] = 255;
 					}
 					for ( a = 0; a < 3; a++ ) {
 						if ( pos[dst * 3 + a] < slot->pmin[a] ) {
@@ -2038,14 +2070,16 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 				slot->nrmOff = PorterBlobAdd( bin, nrm, used * 12 );
 				slot->uvOff = PorterBlobAdd( bin, uv, used * 8 );
 				slot->lmOff = hasLm ? PorterBlobAdd( bin, lm, used * 8 ) : -1;
+				slot->colorOff = PorterBlobAdd( bin, color, used * 4 );
 				slot->idxOff = PorterBlobAdd( bin, idx, total * (int)sizeof( unsigned ) );
 				free( pos );
 				free( nrm );
 				free( uv );
 				free( lm );
+				free( color );
 				free( idx );
 				free( remap );
-				if ( slot->posOff < 0 || slot->nrmOff < 0 || slot->uvOff < 0 || slot->lmOff < -1 || ( hasLm && slot->lmOff < 0 ) || slot->idxOff < 0 ) {
+				if ( slot->posOff < 0 || slot->nrmOff < 0 || slot->uvOff < 0 || slot->lmOff < -1 || ( hasLm && slot->lmOff < 0 ) || slot->colorOff < 0 || slot->idxOff < 0 ) {
 					fprintf( stderr, "out of memory\n" );
 					return 0;
 				}
@@ -2059,6 +2093,15 @@ static int PorterBuildSlots( porterBlob_t *bin, const expMesh_t *meshes, int num
 	}
 	printf( "sprite quads %d\n", spriteQuads );
 	printf( "lightblend slots %d\n", lightBlendSlots );
+	{
+		int vertexSlots = 0;
+		for ( s = 0; s < *outCount; s++ ) {
+			if ( slots[s].vertexLit ) {
+				vertexSlots++;
+			}
+		}
+		printf( "vertexlit slots %d\n", vertexSlots );
+	}
 	return 1;
 }
 
@@ -2859,6 +2902,9 @@ static int PorterSlotStride( const expSlot_t *slot ) {
 	if ( slot->sprite ) {
 		n += 4;
 	}
+	if ( slot->colorOff >= 0 ) {
+		n++;
+	}
 	return n;
 }
 
@@ -2884,10 +2930,16 @@ static int PorterWriteAttributes( porterText_t *json, int primFirst, int acc, co
 		}
 		cursor += 4;
 	}
+	if ( slot->colorOff >= 0 ) {
+		if ( !PorterTextAddf( json, ", \"COLOR_0\": %d", cursor ) ) {
+			return 0;
+		}
+		cursor++;
+	}
 	return PorterTextAddf( json, "}, \"indices\": %d, \"material\": %d, \"extras\": {\"family\": ", cursor, mat );
 }
 
-static int PorterWriteMaterialTail( porterText_t *json, const char *alpha, const char *family, const porterGlow_t *glow, int sprite, int lightBlend ) {
+static int PorterWriteMaterialTail( porterText_t *json, const char *alpha, const char *family, const porterGlow_t *glow, int sprite, int lightBlend, int vertexLit ) {
 	if ( !PorterTextAddf( json, ", \"alphaMode\": \"%s\", \"extras\": {\"quakeBlend\": \"%s\"", alpha, family ) ) {
 		return 0;
 	}
@@ -2912,6 +2964,11 @@ static int PorterWriteMaterialTail( porterText_t *json, const char *alpha, const
 	}
 	if ( lightBlend ) {
 		if ( !PorterTextAdd( json, ", \"lightBlend\": 1" ) ) {
+			return 0;
+		}
+	}
+	if ( vertexLit ) {
+		if ( !PorterTextAdd( json, ", \"vertexLit\": 1" ) ) {
 			return 0;
 		}
 	}
@@ -3104,7 +3161,7 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 					goto fail;
 				}
 			}
-			if ( !PorterWriteMaterialTail( json, alpha, family, &slots[s].glow, slots[s].sprite, slots[s].lightBlend ) ) {
+			if ( !PorterWriteMaterialTail( json, alpha, family, &slots[s].glow, slots[s].sprite, slots[s].lightBlend, slots[s].vertexLit ) ) {
 				goto fail;
 			}
 		}
@@ -3210,6 +3267,12 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 				view++;
 			}
 		}
+		if ( slots[s].colorOff >= 0 ) {
+			if ( !PorterTextAddf( json, ", {\"bufferView\": %d, \"componentType\": 5121, \"count\": %d, \"type\": \"VEC4\", \"normalized\": true}", view, slots[s].verts ) ) {
+				goto fail;
+			}
+			view++;
+		}
 		if ( !PorterTextAddf( json, ", {\"bufferView\": %d, \"componentType\": 5125, \"count\": %d, \"type\": \"SCALAR\"}", view, slots[s].idxCount ) ) {
 			goto fail;
 		}
@@ -3257,6 +3320,11 @@ static int PorterWriteGltf( porterText_t *json, const char *binName, int binByte
 				if ( !PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34962}", slots[s].spriteOff + ch * slots[s].verts * 8, slots[s].verts * 8 ) ) {
 					goto fail;
 				}
+			}
+		}
+		if ( slots[s].colorOff >= 0 ) {
+			if ( !PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34962}", slots[s].colorOff, slots[s].verts * 4 ) ) {
+				goto fail;
 			}
 		}
 		if ( !PorterTextAddf( json, ", {\"buffer\": 0, \"byteOffset\": %d, \"byteLength\": %d, \"target\": 34963}", slots[s].idxOff, slots[s].idxCount * 4 ) ) {
@@ -3831,6 +3899,7 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 		float *nrm = NULL;
 		float *uv = NULL;
 		float *lm = NULL;
+		unsigned char *color = NULL;
 		int v;
 		int lit = 0;
 		int fullbright = 0;
@@ -3866,11 +3935,13 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 		nrm = (float *)malloc( (size_t)mesh.numVerts * 3 * sizeof( float ) );
 		uv = (float *)malloc( (size_t)mesh.numVerts * 2 * sizeof( float ) );
 		lm = (float *)malloc( (size_t)mesh.numVerts * 2 * sizeof( float ) );
-		if ( !pos || !nrm || !uv || !lm ) {
+		color = (unsigned char *)malloc( (size_t)mesh.numVerts * 4 );
+		if ( !pos || !nrm || !uv || !lm || !color ) {
 			free( pos );
 			free( nrm );
 			free( uv );
 			free( lm );
+			free( color );
 			UE_FreeMesh( &mesh );
 			fprintf( stderr, "out of memory\n" );
 			goto done;
@@ -3889,6 +3960,17 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 				fullbright++;
 			}
 			PorterLightUv( &atlas, mesh.lightPage ? mesh.lightPage[v] : -1, mesh.lightSt ? mesh.lightSt[v * 2] : 0.0f, mesh.lightSt ? mesh.lightSt[v * 2 + 1] : 0.0f, lm + v * 2 );
+			if ( mesh.color ) {
+				color[v * 4 + 0] = mesh.color[v * 4 + 0];
+				color[v * 4 + 1] = mesh.color[v * 4 + 1];
+				color[v * 4 + 2] = mesh.color[v * 4 + 2];
+				color[v * 4 + 3] = mesh.color[v * 4 + 3];
+			} else {
+				color[v * 4 + 0] = 255;
+				color[v * 4 + 1] = 255;
+				color[v * 4 + 2] = 255;
+				color[v * 4 + 3] = 255;
+			}
 			for ( a = 0; a < 3; a++ ) {
 				if ( pos[v * 3 + a] < drawn[drawnN].pmin[a] ) {
 					drawn[drawnN].pmin[a] = pos[v * 3 + a];
@@ -3907,13 +3989,16 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 		drawn[drawnN].nrmOff = PorterBlobAdd( &bin, nrm, mesh.numVerts * 12 );
 		drawn[drawnN].uvOff = PorterBlobAdd( &bin, uv, mesh.numVerts * 8 );
 		drawn[drawnN].lmOff = PorterBlobAdd( &bin, lm, mesh.numVerts * 8 );
+		drawn[drawnN].colorOff = PorterBlobAdd( &bin, color, mesh.numVerts * 4 );
 		free( pos );
 		free( nrm );
 		free( uv );
 		free( lm );
+		free( color );
 		lm = NULL;
+		color = NULL;
 		printf( "*%d lightmap verts %d fullbright %d\n", mi, lit, fullbright );
-		if ( drawn[drawnN].posOff < 0 || drawn[drawnN].nrmOff < 0 || drawn[drawnN].uvOff < 0 || drawn[drawnN].lmOff < 0 ) {
+		if ( drawn[drawnN].posOff < 0 || drawn[drawnN].nrmOff < 0 || drawn[drawnN].uvOff < 0 || drawn[drawnN].lmOff < 0 || drawn[drawnN].colorOff < 0 ) {
 			UE_FreeMesh( &mesh );
 			fprintf( stderr, "out of memory\n" );
 			goto done;
@@ -3931,11 +4016,27 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 			int t;
 			unsigned *idx;
 			expPrim_t *prim;
+			int primVertexLit;
 			while ( e < nsec && strcmp( sections[e].shader, sections[s].shader ) == 0 && sections[e].firstIndex == sections[s].firstIndex + run ) {
 				run += sections[e].numIndices;
 				e++;
 			}
 			run = ( run / 3 ) * 3;
+			{
+				int vertexLit = run > 0;
+				int ti;
+				for ( ti = 0; ti + 2 < run; ti += 3 ) {
+					unsigned ia = mesh.indices[sections[s].firstIndex + ti];
+					unsigned ib = mesh.indices[sections[s].firstIndex + ti + 1];
+					unsigned ic = mesh.indices[sections[s].firstIndex + ti + 2];
+					if ( !mesh.lightPage || ia >= (unsigned)mesh.numVerts || ib >= (unsigned)mesh.numVerts || ic >= (unsigned)mesh.numVerts ||
+						mesh.lightPage[ia] >= 0 || mesh.lightPage[ib] >= 0 || mesh.lightPage[ic] >= 0 ) {
+						vertexLit = 0;
+						break;
+					}
+				}
+				primVertexLit = vertexLit;
+			}
 			idx = (unsigned *)malloc( (size_t)( run > 0 ? run : 1 ) * sizeof( unsigned ) );
 			if ( !idx ) {
 				UE_FreeMesh( &mesh );
@@ -3981,6 +4082,7 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 				goto done;
 			}
 			Q_strncpyz( prim->shader, sections[s].shader, sizeof( prim->shader ) );
+			prim->vertexLit = primVertexLit;
 			PorterDescribe( shaderTab, shaderCount, prim );
 			primN++;
 			drawn[drawnN].primCount++;
@@ -4097,7 +4199,7 @@ static int PorterExport( const char *pakPath, const char *mapName, const char *o
 		fprintf( out, "lightmap uv is TEXCOORD_1 into %s\n", lightUri[0] ? lightUri : "(none)" );
 		fprintf( out, "lightmap pages %d atlas %d by %d\n", atlas.pages, atlas.width, atlas.height );
 		fprintf( out, "lightmap bytes are shifted by 1, the GL2 default, and the picture multiplies by 2\n" );
-		fprintf( out, "a surface with no lightmap samples the white page\n" );
+		fprintf( out, "a surface with no lightmap samples the white page and keeps the BSP vertex color in COLOR_0\n" );
 		fprintf( out, "vertices stay in BSP file space; entity origins are not baked\n" );
 		fprintf( out, "the entity list records lights, misc_model, inline func models, and worldspawn keys\n" );
 		fprintf( out, "model and model2 md3 files are separate glTF files and stay in file space\n" );

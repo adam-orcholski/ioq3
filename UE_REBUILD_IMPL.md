@@ -1,6 +1,6 @@
 # Unreal picture implementation
 
-The idea is in [UE_REBUILD_PLAN.md](UE_REBUILD_PLAN.md). Install and run the picture from [README.md](README.md#unreal-picture). This file is the phase log: commands, counts, and the boxes for the machine that checked each step.
+The idea is in [UE_REBUILD_PLAN.md](UE_REBUILD_PLAN.md). The from-scratch model brief is in [UE_REBUILD_REMAKE.md](UE_REBUILD_REMAKE.md). Install and run the picture from [README.md](README.md#unreal-picture). This file is the phase log: commands, counts, and the boxes for the machine that checked each step.
 
 ioquake3 stays the simulation. The picture is a separate process. Do not put Unreal headers in the GPL tree.
 
@@ -69,7 +69,7 @@ The listener draws the picture. Two listeners exist and they use the same port, 
 
 ### What the spike publishes
 
-Protocol version 1, little-endian, scale 2.54 (one Quake unit is one inch). Each packet is `uint32 byteCount` plus a payload. Payload types are hello (1), mesh (2), and frame (3), from ioquake3 to the picture. Input (4) comes back the other way: a key, a mouse delta, or a character. Image (5) is one RGBA picture, and quads (6) are that frame's 2D stretch pics. Caps are 128 entities and 32 lights. Definitions are in `code/renderer_unreal/ue_proto.h`. `ue_spawn 1` launches the picture. `ue_editor` and `ue_project` override the editor exe and the `.uproject` when they are not found from the registry and the repo layout.
+Protocol version 1, little-endian, scale 2.54 (one Quake unit is one inch). Each packet is `uint32 byteCount` plus a payload. Payload types are hello (1), mesh (2), and frame (3), from ioquake3 to the picture. Input (4) comes back the other way: a key, a mouse delta, or a character. Image (5) is one RGBA picture, and quads (6) are that frame's 2D stretch pics. Caps are 128 entities and 32 lights. Definitions are in `code/renderer_unreal/ue_proto.h`. `ue_spawn 1` launches the picture. `ue_editor` and `ue_project` override the editor exe and the `.uproject` when they are not found from the registry and the repo layout. `ue_picture` is `import` or `remake`, read when the picture starts. `import` is the porter path. `remake` asks the picture for `/Game/Remake`. The art brief for that path is in [UE_REBUILD_REMAKE.md](UE_REBUILD_REMAKE.md).
 
 Meshes come from BSP draw surfaces. Indexes are local to each surface. Nodraw and flares are skipped. Patches are tessellated at level 4. Inline brush vertices stay in the space the file stored them in. The entity origin and axis are the same transform Quake applies. The world model `*0` is drawn at the identity and is not sent again as an entity.
 
@@ -215,9 +215,9 @@ The 31-map glTF batch exists. Playing each retail map in the Unreal picture does
 
 ## Phase 5
 
-The skeletal players and view weapons are the character half of phase 7. One family is the pattern. The other 24 repeat it. The silhouette rules are in the plan.
+The skeletal players and view weapons are the character half of phase 7. One family is the pattern. The other 24 repeat it. The silhouette rules are in the plan. The Sarge art brief is in [UE_REBUILD_REMAKE.md](UE_REBUILD_REMAKE.md).
 
-- [ ] Sarge. Exit: lower, upper, and head are a skeleton, the hit box still reads as the 56-unit player, and the poses match `animation.cfg`.
+- [ ] Sarge. Exit: lower, upper, and head are a skeleton, the hit box in ioquake3 is unchanged, the mesh may be larger or smaller than that box, and the poses match `animation.cfg`. The brief is in [UE_REBUILD_REMAKE.md](UE_REBUILD_REMAKE.md).
 - [ ] The other player families. Exit: each family passes the same box and pose check.
 - [ ] View weapons. Exit: each gun sits on `tag_weapon` and stays a foreground primitive.
 - [ ] Powerups. Exit: invisibility, quad, battle suit, and regen stay obvious on the new meshes.
@@ -237,7 +237,7 @@ The structural shell stays. Ornaments, effects, surfaces, players, and weapons a
 - [ ] Structural materials. Exit: floors, walls, ceilings, and doors wear new albedo, normal, and roughness inspired by the retail surfaces. The shell triangles are unchanged. No `pak0` image is copied or upscaled into the material.
 - [ ] Ornaments. Exit: each statue, skull, torch, banner, and flare on that map is a new mesh at the retail origin, the baked triangles for that prop are hidden, and a shot that missed the prop in stock Quake still misses.
 - [ ] Effects. Exit: rail, lightning, plasma, smoke, blood, shells, and sprites on that map are the new look, still spawned at the client origin and radius.
-- [ ] One player and one view weapon. Exit: that pair is new work, the player still fills the 56-unit box, and the gun sits on `tag_weapon`. Phase 5 is this step for all 25 families.
+- [ ] One player and one view weapon. Exit: that pair is new work, the hit box is unchanged, the mesh may be larger or smaller than that box, and the gun sits on `tag_weapon`. Phase 5 is this step for all 25 families.
 - [ ] Match check. Exit: doors, jumps, teleporters, and shot endpoints match the stock `.bsp`, and the overlay lists no silhouette break.
 - [ ] Next map. Exit: the five boxes above on that map. Leave this box open until the showcase map has its match box checked.
 

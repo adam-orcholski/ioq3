@@ -25,10 +25,8 @@ KNOWN_MESHES = {
         "model0_2": 2532,
         "model0_blend": 847,
         "sky": 740,
-        "model1": 8,
-        "model1_blend": 4,
-        "model2": 8,
-        "model2_blend": 4,
+        "model1": 12,
+        "model2": 12,
     },
     "q3dm4": {"model0": 24749, "model0_blend": 2623, "sky": 744},
     "q3dm6": {"model0": 29108, "model0_blend": 652, "sky": 744},
@@ -239,6 +237,11 @@ def apply_lightmaps(mesh, gltf_mesh, doc, parent, light_tex, glow_mat, glow_stat
             if glow_uri:
                 fail(mesh.get_name() + " slot " + str(index) + " glow is see-through")
             continue
+        vertex_lit = int(float(extras.get("vertexLit") or 0)) != 0
+        if vertex_lit and glow_uri:
+            fail(mesh.get_name() + " slot " + str(index) + " is vertex lit and a glow")
+        if vertex_lit and "COLOR_0" not in prim.get("attributes", {}):
+            fail(mesh.get_name() + " slot " + str(index) + " is vertex lit and has no vertex color")
         iface = slots[index].get_editor_property("material_interface")
         if iface is None:
             fail(mesh.get_name() + " slot " + str(index) + " has no material")
@@ -246,15 +249,19 @@ def apply_lightmaps(mesh, gltf_mesh, doc, parent, light_tex, glow_mat, glow_stat
         if albedo is None:
             fail(mesh.get_name() + " slot " + str(index) + " has no albedo")
         use = parent
-        if glow_uri:
+        if vertex_lit:
+            use = load_spike("M_Q3VertexLit")
+            print("IMPORT vertexlit " + mesh.get_name() + " slot " + str(index))
+        elif glow_uri:
             if glow_mat is None:
                 fail(mesh.get_name() + " slot " + str(index) + " has a glow and no glow parent")
             use = glow_mat
         unreal.MaterialEditingLibrary.set_material_instance_parent(iface, use)
         if not unreal.MaterialEditingLibrary.set_material_instance_texture_parameter_value(iface, "Albedo", albedo):
             fail(mesh.get_name() + " slot " + str(index) + " rejected Albedo")
-        if not unreal.MaterialEditingLibrary.set_material_instance_texture_parameter_value(iface, "Lightmap", light_tex):
-            fail(mesh.get_name() + " slot " + str(index) + " rejected Lightmap")
+        if not vertex_lit:
+            if not unreal.MaterialEditingLibrary.set_material_instance_texture_parameter_value(iface, "Lightmap", light_tex):
+                fail(mesh.get_name() + " slot " + str(index) + " rejected Lightmap")
         if not unreal.MaterialEditingLibrary.set_material_instance_scalar_parameter_value(iface, "LightScale", 4.0):
             fail(mesh.get_name() + " slot " + str(index) + " rejected LightScale")
         if glow_uri:
@@ -312,14 +319,22 @@ def ensure_picture_materials():
     if here not in sys.path:
         sys.path.insert(0, here)
     import make_spike_materials
-    make_spike_materials.make_q3_sprite()
+    # The saved sprite graph is the one the picture runs. The source file has
+    # a later camera fallback that has not been compiled, and replacing the
+    # asset would put that fallback on every flare.
+    sprite = "/Game/Spike/M_Q3Sprite"
+    if unreal.EditorAssetLibrary.does_asset_exist(sprite):
+        print("IMPORT picture material M_Q3Sprite left in place")
+    else:
+        make_spike_materials.make_q3_sprite()
     make_spike_materials.make_q3_blend_lit()
+    make_spike_materials.make_q3_vertex_lit()
     make_spike_materials.make_mark()
     make_spike_materials.make_scroll("M_ScrollBlend", unreal.BlendMode.BLEND_TRANSLUCENT, 0.08, 0.03, False)
     make_spike_materials.make_scroll("M_ScrollAdd", unreal.BlendMode.BLEND_ADDITIVE, 0.08, 0.03, False)
-    for name in ("M_Q3Sprite", "M_Q3BlendLit", "M_MarkDecal", "M_ScrollBlend", "M_ScrollAdd"):
+    for name in ("M_Q3Sprite", "M_Q3BlendLit", "M_Q3VertexLit", "M_MarkDecal", "M_ScrollBlend", "M_ScrollAdd"):
         load_spike(name)
-    print("IMPORT picture materials sprite blend-lit mark scroll")
+    print("IMPORT picture materials sprite blend-lit vertex-lit mark scroll")
 
 
 def set_instance_blend(iface, want):

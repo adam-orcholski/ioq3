@@ -203,6 +203,68 @@ def make_q3_lightmap():
     finish(mat)
 
 
+def make_q3_vertex_lit():
+    # A BSP surface with no lightmap page is rgbGen exactVertex: albedo times
+    # the draw-vert byte. glTF import runs that byte through sRGBToLinear and
+    # the mesh build encodes it back, so VertexColor is the curve, not the
+    # byte. Undo the curve, then shift one bit and apply LightScale 4, the
+    # same exposure as the lightmap atlas. Side facets of a baked model are
+    # darker than the front.
+    path = DEST + "/M_Q3VertexLit"
+    if unreal.EditorAssetLibrary.does_asset_exist(path):
+        mat = unreal.EditorAssetLibrary.load_asset(path)
+        unreal.MaterialEditingLibrary.delete_all_material_expressions(mat)
+    else:
+        mat = new_material("M_Q3VertexLit")
+    set_surface(mat, unreal.BlendMode.BLEND_OPAQUE, unreal.MaterialShadingModel.MSM_DEFAULT_LIT, False)
+    mat.set_editor_property("two_sided", False)
+    albedo_node = albedo(mat, False, -980, -120)
+    vert = expr(mat, unreal.MaterialExpressionVertexColor, -1180, 160)
+    red = channel(mat, vert, "R", -980, 40)
+    green = channel(mat, vert, "G", -980, 160)
+    blue = channel(mat, vert, "B", -980, 280)
+    byte = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+        "float r = (R <= 0.0031308) ? R * 12.92 : 1.055 * pow(max(R, 0.0), 0.4166667) - 0.055;\n"
+        "float g = (G <= 0.0031308) ? G * 12.92 : 1.055 * pow(max(G, 0.0), 0.4166667) - 0.055;\n"
+        "float b = (B <= 0.0031308) ? B * 12.92 : 1.055 * pow(max(B, 0.0), 0.4166667) - 0.055;\n"
+        "return float3(r, g, b);\n",
+        ("R", "G", "B"),
+        -760,
+        160,
+    )
+    link(red, "", byte, "R")
+    link(green, "", byte, "G")
+    link(blue, "", byte, "B")
+    doubled = expr(mat, unreal.MaterialExpressionMultiply, -520, 160)
+    link(byte, "", doubled, "A")
+    link(const1(mat, 2.0, -760, 420), "", doubled, "B")
+    peak = maximum(
+        mat,
+        maximum(mat, channel(mat, doubled, "R", -520, 80), channel(mat, doubled, "G", -520, 200), -360, 120),
+        maximum(mat, channel(mat, doubled, "B", -520, 320), const1(mat, 1.0, -520, 440), -360, 360),
+        -200,
+        240,
+    )
+    shifted = expr(mat, unreal.MaterialExpressionDivide, -40, 160)
+    link(doubled, "", shifted, "A")
+    link(peak, "", shifted, "B")
+    scale = scalar_param(mat, "LightScale", 4.0, -980, 520)
+    tint = expr(mat, unreal.MaterialExpressionMultiply, -280, 40)
+    link(albedo_node, "", tint, "A")
+    link(shifted, "", tint, "B")
+    emit = expr(mat, unreal.MaterialExpressionMultiply, -80, 40)
+    link(tint, "", emit, "A")
+    link(scale, "", emit, "B")
+    plug(dbuffer_tint(mat, emit, 160, 40), "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    plug(albedo_node, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    plug(const1(mat, 1.0, -80, 240), "", unreal.MaterialProperty.MP_ROUGHNESS)
+    plug(const1(mat, 0.0, -80, 320), "", unreal.MaterialProperty.MP_SPECULAR)
+    plug(const1(mat, 0.0, -80, 400), "", unreal.MaterialProperty.MP_METALLIC)
+    finish(mat)
+
+
 def make_q3_glow():
     # The last additive stage of a lightmapped shader. Albedo times the atlas,
     # plus that one map. A wave is Quake's table times identityLight 0.5.
@@ -420,25 +482,49 @@ def make_add_flame():
     finish(mat)
 
 
+def vec_param(mat, name, x, y):
+    node = expr(mat, unreal.MaterialExpressionVectorParameter, x, y)
+    node.set_editor_property("parameter_name", name)
+    node.set_editor_property("default_value", unreal.LinearColor(0.0, 0.0, 0.0, 1.0))
+    return node
+
+
+def step_ge(mat, threshold, value, x, y):
+    # 1 when value >= threshold. Matches HLSL step(y, x).
+    node = expr(mat, unreal.MaterialExpressionStep, x, y)
+    link(threshold, "", node, "Y")
+    link(value, "", node, "X")
+    return node
+
+
+def multiply(mat, a, b, x, y):
+    node = expr(mat, unreal.MaterialExpressionMultiply, x, y)
+    link(a, "", node, "A")
+    link(b, "", node, "B")
+    return node
+
+
+def fog_curve(mat, gap, depth_param, x, y):
+    # Quake's fog table is the square root of distance over fogparms depth.
+    div = expr(mat, unreal.MaterialExpressionDivide, x, y)
+    link(gap, "", div, "A")
+    link(depth_param, "", div, "B")
+    sat = expr(mat, unreal.MaterialExpressionSaturate, x + 180, y)
+    link(div, "", sat, "Input")
+    root = expr(mat, unreal.MaterialExpressionSquareRoot, x + 360, y)
+    link(sat, "", root, "Input")
+    return root
+
+
 def make_fog_distance():
-    # Opacity is how far the wall is, divided by fogparms depth.
-    # The cube stays hidden. This tints the view while the camera is inside.
+    # The full-screen pass painted every pixel of the map. It stays clear.
     mat = new_material("M_FogDistance")
     mat.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
     mat.set_editor_property("blendable_location", unreal.BlendableLocation.BL_SCENE_COLOR_AFTER_TONEMAPPING)
     mat.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
-    depth = expr(mat, unreal.MaterialExpressionSceneDepth, -700, 0)
-    scale = expr(mat, unreal.MaterialExpressionScalarParameter, -700, 160)
-    scale.set_editor_property("parameter_name", "Depth")
-    scale.set_editor_property("default_value", 4318.0)
-    div = expr(mat, unreal.MaterialExpressionDivide, -420, 40)
-    link(depth, "", div, "A")
-    link(scale, "", div, "B")
-    sat = expr(mat, unreal.MaterialExpressionSaturate, -200, 40)
-    link(div, "", sat, "Input")
-    plug(sat, "", unreal.MaterialProperty.MP_OPACITY)
-    plug(color_param(mat, -400, 220), "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    plug(const3(mat, 0.0, 0.0, 0.0, -200, 0), "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    plug(const1(mat, 0.0, -200, 180), "", unreal.MaterialProperty.MP_OPACITY)
     finish(mat)
 
 
@@ -1206,6 +1292,114 @@ def make_kill_door(ring_tex):
     finish(mat)
 
 
+def linear_wrap(entry, asset_name):
+    # Byte value is the multiply factor. An sRGB decode would turn the
+    # three light masks into a near-black product.
+    tex = import_pak_image(entry, asset_name)
+    if tex is None:
+        fail(asset_name + " missing")
+    tex.set_editor_property("srgb", False)
+    tex.set_editor_property("compression_settings", unreal.TextureCompressionSettings.TC_VECTOR_DISPLACEMENTMAP)
+    tex.set_editor_property("address_x", unreal.TextureAddress.TA_WRAP)
+    tex.set_editor_property("address_y", unreal.TextureAddress.TA_WRAP)
+    if not unreal.EditorAssetLibrary.save_loaded_asset(tex):
+        fail("could not save " + asset_name)
+    return tex
+
+
+def pool_uv(mat, code, uv, time, x, y):
+    node = custom_node(mat, unreal.CustomMaterialOutputType.CMOT_FLOAT2, code, ("UV", "Time"), x, y)
+    link(uv, "", node, "UV")
+    link(time, "", node, "Time")
+    return node
+
+
+def pool_sample(mat, name, tex, coords, x, y):
+    sample = expr(mat, unreal.MaterialExpressionTextureSampleParameter2D, x, y)
+    sample.set_editor_property("parameter_name", name)
+    sample.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
+    sample.set_editor_property("texture", tex)
+    link(coords, "", sample, "Coordinates")
+    return sample
+
+
+def make_pool():
+    # calm_poollight multiplies the framebuffer by three scrolling masks.
+    # The last stage is a near-black add, which made the whole slot additive
+    # and the picture drew one bright sheet. Modulate is dest * source.
+    mat = new_material("M_PoolWater")
+    set_surface(mat, unreal.BlendMode.BLEND_MODULATE, unreal.MaterialShadingModel.MSM_UNLIT, False)
+    uv = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1400, 0)
+    time = expr(mat, unreal.MaterialExpressionTime, -1400, 160)
+    st1 = pool_uv(
+        mat,
+        "float2 st = UV * float2(0.5, 0.5);\n"
+        "float s = st.x;\n"
+        "float t = st.y;\n"
+        "st.x = s * 1.5 + t * 1.5 + 1.0;\n"
+        "st.y = t + 2.0;\n"
+        "st += frac(float2(-0.05, 0.001) * Time);\n"
+        "return st;\n",
+        uv, time, -1100, -40,
+    )
+    st2 = pool_uv(
+        mat,
+        "float2 st = UV * float2(0.5, 0.5);\n"
+        "float s = st.x;\n"
+        "float t = st.y;\n"
+        "st.x = t + 2.0;\n"
+        "st.y = s * 1.5 + t * 1.5 + 1.0;\n"
+        "st += frac(float2(0.025, -0.001) * Time);\n"
+        "return st;\n",
+        uv, time, -1100, 200,
+    )
+    st3 = pool_uv(
+        mat,
+        "float2 st = UV * float2(0.25, 0.5);\n"
+        "st += frac(float2(0.001, 0.025) * Time);\n"
+        "return st;\n",
+        uv, time, -1100, 440,
+    )
+    st4 = pool_uv(
+        mat,
+        "return UV * float2(0.125, 0.125);\n",
+        uv, time, -1100, 640,
+    )
+    a = pool_sample(mat, "Pool5", linear_wrap("textures/liquids/pool3d_5c2.jpg", "T_Pool5"), st1, -700, -40)
+    b = pool_sample(mat, "Pool6", linear_wrap("textures/liquids/pool3d_6c2.jpg", "T_Pool6"), st2, -700, 200)
+    c = pool_sample(mat, "Pool3", linear_wrap("textures/liquids/pool3d_3c2.jpg", "T_Pool3"), st3, -700, 440)
+    d = pool_sample(mat, "Caustic", linear_wrap("textures/liquids/pool3d_4b2.jpg", "T_Pool4"), st4, -700, 640)
+    prod = expr(mat, unreal.MaterialExpressionMultiply, -280, 80)
+    link(a, "", prod, "A")
+    link(b, "", prod, "B")
+    prod2 = expr(mat, unreal.MaterialExpressionMultiply, -80, 80)
+    link(prod, "", prod2, "A")
+    link(c, "", prod2, "B")
+    tint = expr(mat, unreal.MaterialExpressionAdd, 120, 80)
+    link(prod2, "", tint, "A")
+    link(d, "", tint, "B")
+    plug(tint, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    pos = expr(mat, unreal.MaterialExpressionWorldPosition, -700, 900)
+    normal = expr(mat, unreal.MaterialExpressionVertexNormalWS, -700, 1060)
+    wave = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+        "float3 q = float3(WorldPos.x, -WorldPos.y, WorldPos.z) / 2.54;\n"
+        "float off = (q.x + q.y + q.z) / 100.0;\n"
+        "float turns = 1.0 + off + Time * 0.1;\n"
+        "float scale = 1.0 + sin(turns * 6.28318530718);\n"
+        "return Normal * (scale * 2.54);\n",
+        ("WorldPos", "Time", "Normal"),
+        -280,
+        980,
+    )
+    link(pos, "", wave, "WorldPos")
+    link(time, "", wave, "Time")
+    link(normal, "", wave, "Normal")
+    plug(wave, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    finish(mat)
+
+
 def make_scroll(name, blend, speed_x, speed_y, disable_depth):
     mat = new_material(name)
     set_surface(mat, blend, unreal.MaterialShadingModel.MSM_UNLIT, disable_depth)
@@ -1260,6 +1454,119 @@ def make_fx_texture(name, blend):
         link(tex, "A", opacity, "A")
         link(vert, "A", opacity, "B")
         plug(opacity, "", unreal.MaterialProperty.MP_OPACITY)
+    finish(mat)
+
+
+def wrap_texture(tex):
+    tex.set_editor_property("address_x", unreal.TextureAddress.TA_WRAP)
+    tex.set_editor_property("address_y", unreal.TextureAddress.TA_WRAP)
+    if not unreal.EditorAssetLibrary.save_loaded_asset(tex):
+        fail("could not save " + tex.get_name())
+    return tex
+
+
+def make_q3_tesla():
+    # teslacoil is the electric tendril. The lightmap stage is tcGen environment,
+    # so the atlas sample is not the coil. Two additive scrolls (tesla1 sawtooth,
+    # electricslime sine) are the arc. cabletest2 is a dark alpha cable; adding
+    # it does not paint the black card the opaque albedo did.
+    mat = new_material("M_Q3Tesla")
+    set_surface(mat, unreal.BlendMode.BLEND_ADDITIVE, unreal.MaterialShadingModel.MSM_UNLIT, False)
+    uv = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1500, 0)
+    time = expr(mat, unreal.MaterialExpressionTime, -1500, 180)
+    pos = expr(mat, unreal.MaterialExpressionWorldPosition, -1500, 340)
+    tesla_uv = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+        "float2 st = UV * float2(1.0, 0.5);\n"
+        "float3 q = float3(WorldPos.x, -WorldPos.y, WorldPos.z) / 2.54;\n"
+        "float2 offsetPos = float2(q.x + q.z, q.y);\n"
+        "float now = Time;\n"
+        "st += 0.1 * sin(offsetPos * (6.28318530718 / 1024.0) + now * 6.28318530718);\n"
+        "st += frac(float2(-1.0, -1.0) * Time);\n"
+        "return st;\n",
+        ("UV", "Time", "WorldPos"),
+        -1100,
+        -40,
+    )
+    link(uv, "", tesla_uv, "UV")
+    link(time, "", tesla_uv, "Time")
+    link(pos, "", tesla_uv, "WorldPos")
+    slime_uv = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT2,
+        "float2 st = UV * float2(0.5, 0.5);\n"
+        "float3 q = float3(WorldPos.x, -WorldPos.y, WorldPos.z) / 2.54;\n"
+        "float2 offsetPos = float2(q.x + q.z, q.y);\n"
+        "st += 0.1 * sin(offsetPos * (6.28318530718 / 1024.0) + Time * 6.28318530718);\n"
+        "float ang = (-180.0 * Time) * 0.01745329252;\n"
+        "float cs = cos(ang);\n"
+        "float sn = sin(ang);\n"
+        "float s = st.x;\n"
+        "float t = st.y;\n"
+        "float ns = s * cs + t * (-sn) + (0.5 - 0.5 * cs + 0.5 * sn);\n"
+        "float nt = s * sn + t * cs + (0.5 - 0.5 * sn - 0.5 * cs);\n"
+        "st = float2(ns, nt);\n"
+        "st += frac(float2(-1.0, -1.0) * Time);\n"
+        "return st;\n",
+        ("UV", "Time", "WorldPos"),
+        -1100,
+        280,
+    )
+    link(uv, "", slime_uv, "UV")
+    link(time, "", slime_uv, "Time")
+    link(pos, "", slime_uv, "WorldPos")
+    cable_uv = expr(mat, unreal.MaterialExpressionTextureCoordinate, -1100, 620)
+
+    def color_sample(name, tex, coords, x, y):
+        sample = expr(mat, unreal.MaterialExpressionTextureSampleParameter2D, x, y)
+        sample.set_editor_property("parameter_name", name)
+        sample.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_COLOR)
+        sample.set_editor_property("texture", tex)
+        link(coords, "", sample, "Coordinates")
+        return sample
+
+    def rgb_mask(sample, x, y):
+        node = expr(mat, unreal.MaterialExpressionComponentMask, x, y)
+        node.set_editor_property("r", True)
+        node.set_editor_property("g", True)
+        node.set_editor_property("b", True)
+        node.set_editor_property("a", False)
+        link(sample, "", node, "Input")
+        return node
+
+    tesla = color_sample("Tesla", wrap_texture(import_pak_image("textures/sfx/tesla1.jpg", "T_Tesla1")), tesla_uv, -700, -40)
+    slime = color_sample("Slime", wrap_texture(import_pak_image("textures/sfx/electricslime.jpg", "T_ElectricSlime")), slime_uv, -700, 280)
+    cable = color_sample("Cable", wrap_texture(import_pak_image("textures/sfx/cabletest2.tga", "T_Cable")), cable_uv, -700, 560)
+    arc = rgb_mask(tesla, -360, -40)
+    goo = rgb_mask(slime, -360, 280)
+    wire = rgb_mask(cable, -360, 520)
+    glow = custom_node(
+        mat,
+        unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+        "float saw = frac(Time * 5.0);\n"
+        "float sine = (sin(Time * 6.28318530718) * 0.5 + 0.5) * 0.5;\n"
+        "return Tesla * saw + Slime * sine + Cable * CableA;\n",
+        ("Time", "Tesla", "Slime", "Cable", "CableA"),
+        -40,
+        200,
+    )
+    link(time, "", glow, "Time")
+    link(arc, "", glow, "Tesla")
+    link(goo, "", glow, "Slime")
+    link(wire, "", glow, "Cable")
+    link(cable, "A", glow, "CableA")
+    plug(glow, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    finish(mat)
+
+
+def make_q3_mist():
+    # xdensegreyfog has no map. Those draw triangles sit on the fog plane, so
+    # Quake's own fog pass gives them no alpha. A grey card there hides the pit.
+    mat = new_material("M_Q3Mist")
+    set_surface(mat, unreal.BlendMode.BLEND_TRANSLUCENT, unreal.MaterialShadingModel.MSM_UNLIT, False)
+    plug(const3(mat, 0.7, 0.7, 0.7, -200, 0), "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    plug(const1(mat, 0.0, -200, 180), "", unreal.MaterialProperty.MP_OPACITY)
     finish(mat)
 
 
